@@ -1,5 +1,6 @@
 # 构建产物
 /target
+/dist
 *.pdb
 *.exe
 *.msi

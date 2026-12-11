@@ -80,7 +80,8 @@ cargo build --release           # 产物 target/release/picpress.exe
 需要：Rust stable + MSVC 构建工具（VS 2022 Build Tools 的「C++ 桌面开发」）。
 `libwebp` 的 C 源码随 crate 附带，用 `cc` 现场编译，**不需要单独装 libwebp 或 nasm**。
 
-打安装包：`bench/build_installer.ps1`（需要 Inno Setup 6；设置 `PICPRESS_CERT` 环境变量会自动签名）。
+打安装包：`installer\build.ps1`（需要 [Inno Setup 6](https://jrsoftware.org/isinfo.php)；
+设置 `SPRYPIC_CERT` 环境变量会自动签名）。
 
 ## 编码管线
 
