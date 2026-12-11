@@ -504,17 +504,17 @@ Windows 专门为小字号清晰度做的版本，字面比标准雅黑紧凑、
 
 | 项目 | 用途 | 许可 |
 |---|---|---|
-| [egui / eframe / epaint](https://github.com/emilk/egui) | 立即模式 GUI、字体排版与字形图集 | MIT / Apache-2.0 |
-| [image](https://github.com/image-rs/image) | 解码 JPEG / PNG / WebP / GIF / BMP / TIFF | MIT / Apache-2.0 |
-| [mozjpeg-rs](https://github.com/Cykooz/mozjpeg-rs) | JPEG 编码（mozjpeg 的纯 Rust 移植） | BSD-3-Clause / IJG |
+| [egui / eframe / epaint](https://github.com/emilk/egui) | 立即模式 GUI、字体排版与字形图集 | MIT OR Apache-2.0 |
+| [image](https://github.com/image-rs/image) | 解码 JPEG / PNG / WebP / GIF / BMP / TIFF | MIT OR Apache-2.0 |
+| [mozjpeg-rs](https://github.com/Cykooz/mozjpeg-rs) | JPEG 编码（mozjpeg 的纯 Rust 移植） | BSD-3-Clause |
 | [libwebp](https://chromium.googlesource.com/webm/libwebp)（libwebp-sys2） | WebP 编码 | BSD-3-Clause |
 | [oxipng](https://github.com/shssoichiro/oxipng) | PNG 无损优化 | MIT |
-| [quantette](https://github.com/okaneco/quantette) | 调色板量化的映射与抖动 | MIT / Apache-2.0 |
-| [palette](https://github.com/Ogeon/palette) | 颜色空间转换 | MIT / Apache-2.0 |
-| [libdeflater](https://github.com/adamkewley/libdeflater) | PNG 的 deflate 后端 | MIT / Apache-2.0 |
+| [quantette](https://github.com/okaneco/quantette) | 调色板量化的映射与抖动 | MIT OR Apache-2.0 |
+| [palette](https://github.com/Ogeon/palette) | 颜色空间转换 | MIT OR Apache-2.0 |
+| [libdeflater](https://github.com/adamkewley/libdeflater) | PNG 的 deflate 后端 | Apache-2.0 |
 | [rfd](https://github.com/PolyMeilex/rfd) | 系统文件对话框 | MIT |
-| [windows-rs / windows-sys](https://github.com/microsoft/windows-rs) | DirectWrite、DWM、注册表等 Win32 绑定 | MIT / Apache-2.0 |
-| [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | 仅测试：造基线 JPEG 夹具 | MIT |
+| [windows-rs / windows-sys](https://github.com/microsoft/windows-rs) | DirectWrite、DWM、注册表等 Win32 绑定 | MIT OR Apache-2.0 |
+| [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | 仅测试：造基线 JPEG 夹具 | MIT OR Apache-2.0 AND IJG |
 
 **参考**：界面与信息排布参考了「轻压」的产品细节，代码是独立实现的；
 压缩率与画质的横向对比方法记录在开发笔记里。
