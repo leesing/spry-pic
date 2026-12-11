@@ -1,0 +1,80 @@
+[package]
+name = "picpress"
+version = "0.8.0"
+edition = "2021"
+description = "本地批量图片压缩工具（egui + eframe）"
+license = "MIT"
+# 仓库地址：换成你自己的 GitHub 地址后取消注释
+# repository = "https://github.com/<your-name>/picpress"
+readme = "README.md"
+
+[dependencies]
+# 只启用 glow(OpenGL) 后端与默认字体，砍掉 accesskit/wayland 等无关依赖，缩短构建时间
+eframe = { version = "0.38", default-features = false, features = [
+    "default_fonts",
+    "glow",
+] }
+# egui 重导出了 FontTweak，但没重导出 HintingTarget / SmoothHinting，
+# 而 hinting_target 要调（默认保留线性度量 → 竖笔画不吸附像素网格 → 小字号粘连）。
+# epaint 与 egui 是同一份 crate 实例，不会有类型对不上的问题。
+epaint = { version = "0.38", default-features = false }
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+    "gif",
+    "bmp",
+    "tiff",
+    "ico",
+] }
+rfd = "0.15"
+# JPEG 编码：mozjpeg 的纯 Rust 移植，带 trellis 量化 + progressive + 优化霍夫曼 +
+# 过冲去振铃。同画质比 libjpeg baseline 小 30%~55%，且不需要 NASM/CMake，编译零外部依赖
+mozjpeg-rs = { version = "0.9", default-features = false }
+# WebP 有损编码：真 libwebp，static 特性会用 cc 编译随包附带的 C 源码，不依赖系统库
+libwebp-sys2 = { version = "0.2", features = ["static"] }
+# PNG 编码：oxipng 做无损最优压缩（libdeflate 重压 + 滤波/色彩类型/位深/调色板归约）
+oxipng = { version = "10", default-features = false }
+# PNG 有损档：调色板量化。用 quantette（MIT/Apache-2.0）的 Wu 量化 + Floyd–Steinberg 抖动。
+# 之前用的 imagequant 是 libimagequant 的 Rust 移植，许可证 GPL-3.0，闭源分发会被传染。
+quantette = { version = "0.6", default-features = false, features = ["std", "kmeans"] }
+# quantette 的公开 API 用 palette 的 Srgb<u8> 表示颜色，这个 crate 不重导出它，
+# 所以得自己引一份，版本和 feature 都要跟 quantette 对齐（同一份 crate 实例）。
+palette = { version = "0.7", default-features = false, features = [
+    "alloc",
+    "libm",
+    "bytemuck",
+] }
+# oxipng 的 deflate 后端。这里钉死版本而不是让 oxipng 自己挑：1.26 起 cpu_features.c
+# 用了 C11 原子操作，MSVC 下 cc 不传 /std:c11 就编不过（要手工设 CFLAGS）。
+# 1.25.2 没有这个依赖，普通 cargo build 直接能过，压缩率差别在千分位。
+libdeflater = { version = "=1.25.2", default-features = false }
+
+[dev-dependencies]
+# 仅测试里造样本图用（写基线 JPEG 夹具）
+jpeg-encoder = "0.7"
+
+# 无边框窗口：自己接管窗口样式与命中测试（拖动/缩放/Aero Snap 仍由系统处理），
+# 顺便读系统强调色。只开需要的 feature，不加编译负担。
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Registry",
+] }
+# DirectWrite 绑定：自己写 GlyphRasterizer，让文字走系统的字形栅格化路径。
+# windows-sys 不含 Win32_Graphics_DirectWrite（它只覆盖 Win32 API 的一部分），
+# 完整绑定在这个独立的 `windows` crate 里。只开需要的 feature，避免拖慢编译。
+# Win32_Foundation 是 DirectWrite 多个方法的硬依赖（RECT / BOOL / FILETIME）。
+windows = { version = "0.52", features = [
+    "Win32_Graphics_DirectWrite",
+    "Win32_Foundation",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

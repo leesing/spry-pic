@@ -1,0 +1,3278 @@
+// release 版走 Windows 的 GUI 子系统：不加这一行，双击 exe 会先弹一个黑色控制台窗口，
+// 关掉它程序也跟着退出。debug 版保留控制台，方便看 eprintln / panic。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! PicPress — 本地批量图片压缩工具
+//!
+//! 真实编码管线已接入（见 `encode.rs`）：
+//!   - 后台线程池并行处理，UI 不卡
+//!   - JPEG / PNG / WebP 真实编码，体积为落盘后的实际字节数
+//!   - 目标体积模式：质量二分，装不下才缩长宽
+//!   - 拖放 / 文件对话框导入，队列虚拟滚动
+//!   - 前后对比视图：左侧原图，右侧解码回来的压缩结果
+
+mod encode;
+mod exif;
+mod fontlist;
+mod icons;
+mod model;
+mod persist;
+mod png;
+mod quant;
+mod theme;
+mod thumbs;
+mod widgets;
+#[cfg(target_os = "windows")]
+mod dwrite_raster;
+#[cfg(target_os = "windows")]
+mod win;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align, Color32, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    Vec2,
+};
+
+use encode::{Job, Msg, Pool};
+use icons::Icon;
+use thumbs::{Kind, PreviewJob, PreviewMsg, Worker};
+use model::*;
+use persist::{Profile, Store};
+use theme::Palette;
+use widgets::*;
+
+const ROW_HEIGHT: f32 = 76.0;
+
+/// 是否启用 DirectWrite 字形栅格化（见 `dwrite_raster.rs` 顶部说明）。
+///
+/// 默认开：它按字体文件建字形面，和 egui 用的是同一份字，不会串字体。
+/// 想对比"纯 skrifa"的效果，设环境变量 `PICPRESS_NO_DWRITE=1` 即可。
+#[allow(dead_code)]
+const USE_DWRITE: bool = true;
+
+/// 改完参数等这么久再写盘：拖滑块时不会每帧都去碰磁盘
+const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(600);
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1320.0, 820.0])
+            .with_min_inner_size([1040.0, 640.0])
+            // 无系统边框：标题栏自己画，边缘缩放与拖动交给 win.rs 里的命中测试
+            .with_decorations(false)
+            .with_icon(window_icon())
+            .with_title("PicPress"),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "PicPress",
+        options,
+        Box::new(|cc| {
+            // 字体在 App::new 里按「上次记住的字体」装（系统默认或指定字体），
+            // 这里先不装，免得装两遍
+            //
+            // DirectWrite 栅格化器：现在默认开启。
+            //
+            // 它按字体**文件**建字形面（见 `theme::install_fonts` 里把内置字体重到
+            // 磁盘那一步），和 egui 用同一份字节，所以汉字走 ClearType、拉丁走
+            // skrifa 也不会串字体。设环境变量 PICPRESS_NO_DWRITE=1 可以关掉做对照。
+            #[cfg(target_os = "windows")]
+            if USE_DWRITE {
+                dwrite_raster::install(&cc.egui_ctx);
+            }
+            Ok(Box::new(App::new(&cc.egui_ctx)) as Box<dyn eframe::App>)
+        }),
+    )
+}
+
+/// 任务栏/Alt-Tab 用的图标。
+///
+/// 源文件是 `assets/icon.png`（由 `docs/logo.svg` 的同一份几何导出，彩色，
+/// 不是系统那种黑白线条图标）；尺寸在 16–256 之间都有，缩到 32 也不糊。
+fn window_icon() -> egui::IconData {
+    const PNG: &[u8] = include_bytes!("../assets/icon.png");
+    match image::load_from_memory(PNG) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let (w, h) = (rgba.width(), rgba.height());
+            egui::IconData {
+                rgba: rgba.into_raw(),
+                width: w,
+                height: h,
+            }
+        }
+        Err(_) => egui::IconData {
+            rgba: vec![0; 4],
+            width: 1,
+            height: 1,
+        },
+    }
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Phase {
+    Idle,
+    Running,
+    Done,
+}
+
+struct App {
+    items: Vec<QueueItem>,
+    selected: usize,
+    settings: Settings,
+    phase: Phase,
+    progress: f32,
+    /// 状态栏实际画出来的进度：每帧朝 `progress` 追一点，进度条不会一格一格跳
+    shown_progress: f32,
+    /// 「关于」窗口开着没
+    about_open: bool,
+
+    /// 主题偏好（跟随系统 / 浅色 / 深色）
+    theme: ThemeMode,
+    /// 强调色偏好（跟随系统 / 指定色）
+    accent: Accent,
+    /// 界面字体：空串 = 跟随系统（Segoe UI + 微软雅黑），否则是系统字体族名
+    font: String,
+    /// 上一次真正装进 egui 的字体，变了才重新装（装一次要读几 MB 字体）
+    applied_font: Option<String>,
+    /// 字体选择弹层里的搜索词
+    font_filter: String,
+    /// 读到过的系统强调色
+    sys_accent: Option<Color32>,
+    /// 上次读系统强调色的时刻，用来限流（注册表别每帧读）
+    sys_accent_at: Option<Instant>,
+    /// 当前解析出来的深色状态（跟随系统时会随系统变）
+    dark: bool,
+    /// 上一次真正写进样式的 (深色, 强调色)，变了才重建
+    applied: Option<(bool, Option<Color32>, f32)>,
+    /// 无边框钩子装上了没；没装上就退回 egui 自己拖动
+    win_hooked: bool,
+
+    split: f32,
+
+    /// 预览大图缓存
+    preview_tex: Option<egui::TextureHandle>,
+    /// 压缩结果的预览纹理
+    out_tex: Option<egui::TextureHandle>,
+    preview_dims: Option<(u32, u32)>,
+    /// (选中索引, 当时是否已有输出)，用来判断缓存是否过期
+    preview_for: Option<(usize, bool)>,
+
+    pool: Option<Pool>,
+    started_at: Option<Instant>,
+    last_elapsed: Duration,
+
+    toast: String,
+    /// 输出目录可写性缓存：(探测过的目录, 是否可写, 上次探测时刻)
+    ///
+    /// 每帧都拿探针文件试写一次不合适（60fps 就是每秒 60 次文件创建），
+    /// 按「目录变了 / 超过 2 秒」才重新探。
+    out_probe: Option<(PathBuf, bool, Instant)>,
+
+    /// 提示文案最近一次变化的时刻：变了就弹一条浮层，几秒后自己淡出
+    toast_at: Option<Instant>,
+    /// 上一次显示过的文案，用来判断「变了没」
+    toast_seen: String,
+    /// 命令行传入的图片，首帧加入队列
+    pending_args: Vec<PathBuf>,
+    /// 带 `--auto` 启动时，加载完图片直接开压（便于批处理/自测）
+    auto_start: bool,
+
+    /// 磁盘上的配置快照：既是恢复来源，也是「有没有未保存改动」的比较基准
+    store: Store,
+    /// 参数改动后开始计时的时刻，用来做防抖
+    dirty_at: Option<Instant>,
+    /// 批处理/脚本运行时关掉持久化，别把一次性的参数写进用户配置
+    persist_ok: bool,
+    /// 正在命名新预设时的输入缓冲
+    save_dialog: Option<String>,
+    dialog_focus: bool,
+
+    /// 设置窗口开着没
+    settings_open: bool,
+    /// 「恢复初始设置」按了第一次，等第二次确认
+    reset_armed: bool,
+    /// 设置页正文的自然高度（上一帧量出来的，用来定对话框高度）
+    settings_h: f32,
+    /// 自定义取色面板开着没（浮在设置页上的一层 Area）
+    picker_open: bool,
+    /// 取色面板里的十六进制输入缓冲
+    hex_buf: String,
+
+    // ---- 后台预处理（读尺寸 / 缩略图 / 预览解码）----
+    /// 缩略图与元数据的工作线程
+    thumbs: Worker,
+    thumb_rx: Receiver<thumbs::Msg>,
+    preview_worker: thumbs::PreviewWorker,
+    preview_rx: Receiver<PreviewMsg>,
+    /// 队列换代号：清空/重导时加一，之前排队的任务回来就对不上了
+    epoch: u64,
+}
+
+impl App {
+    fn new(ctx: &egui::Context) -> Self {
+        let store = persist::load();
+        let mut settings = store.settings.clone();
+
+        let mut auto_start = false;
+        let mut pending_args = Vec::new();
+        let mut cli_override = false;
+
+        let mut args = std::env::args_os().skip(1);
+        while let Some(arg) = args.next() {
+            let text = arg.to_string_lossy().to_string();
+            match text.as_str() {
+                "--auto" => {
+                    auto_start = true;
+                    continue;
+                }
+                // 命令行预设尺寸，方便脚本化调用与快速验证
+                "--resize-width" => {
+                    if let Some(v) = args.next().and_then(|v| v.to_string_lossy().parse().ok()) {
+                        settings.resize_on = true;
+                        settings.resize_mode = ResizeMode::Pixels;
+                        settings.px_mode = PxMode::Width;
+                        settings.width = v;
+                        cli_override = true;
+                    }
+                    continue;
+                }
+                "--resize-long-edge" => {
+                    if let Some(v) = args.next().and_then(|v| v.to_string_lossy().parse().ok()) {
+                        settings.resize_on = true;
+                        settings.resize_mode = ResizeMode::LongEdge;
+                        settings.long_edge = v;
+                        cli_override = true;
+                    }
+                    continue;
+                }
+                // 批处理时输出目录显式指定，免得跟着界面上记住的那份走
+                "--out" => {
+                    if let Some(v) = args.next() {
+                        settings.out_dir = v.to_string_lossy().to_string();
+                        cli_override = true;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let path = PathBuf::from(arg);
+            if is_supported(&path) {
+                pending_args.push(path);
+            }
+        }
+
+        // 先把主题偏好告诉 egui；具体用哪套配色等第一帧读到系统主题再定
+        ctx.set_theme(pref_of(store.theme));
+        let sys_accent = system_accent();
+
+        // 无边框：给窗口补回缩放样式并接管命中测试。
+        // 窗口可能还没建好，没装上就在帧循环里接着重试。
+        #[cfg(target_os = "windows")]
+        let win_hooked = win::attach("PicPress");
+        #[cfg(not(target_os = "windows"))]
+        let win_hooked = false;
+
+        // 后台线程要在结构体初始化前建好：解码全在这些线程上跑，主线程只发任务收结果
+        let (thumbs, thumb_rx) = Worker::new(ctx);
+        let (preview_worker, preview_rx) = thumbs::PreviewWorker::new(ctx);
+
+        let mut app = Self {
+            items: Vec::new(),
+            selected: 0,
+            settings,
+            phase: Phase::Idle,
+            progress: 0.0,
+            shown_progress: 0.0,
+            about_open: false,
+            theme: store.theme,
+            accent: store.accent,
+            font: store.font.clone(),
+            applied_font: None,
+            font_filter: String::new(),
+            sys_accent,
+            sys_accent_at: Some(Instant::now()),
+            dark: store.theme != ThemeMode::Light,
+            applied: None,
+            win_hooked,
+            split: 0.5,
+            preview_tex: None,
+            out_tex: None,
+            preview_dims: None,
+            preview_for: None,
+            pool: None,
+            started_at: None,
+            last_elapsed: Duration::ZERO,
+            // 启动时不留欢迎语：状态栏那行删掉之后，这句只在第一帧弹一次浮层，
+            // 反而像"出错了"，空着更干净
+            toast: String::new(),
+            out_probe: None,
+            toast_at: None,
+            toast_seen: String::new(),
+            pending_args,
+            auto_start,
+            // 批处理与脚本化运行不写配置：一次性的命令行参数不该改掉用户记住的设置
+            persist_ok: !(auto_start || cli_override),
+            store,
+            dirty_at: None,
+            save_dialog: None,
+            dialog_focus: false,
+            settings_open: false,
+            reset_armed: false,
+            settings_h: 560.0,
+            picker_open: false,
+            hex_buf: String::new(),
+            thumbs,
+            thumb_rx,
+            preview_worker,
+            preview_rx,
+            epoch: 0,
+        };
+        app.sync_theme(ctx);
+        // 第一帧之前把字体装好（sync_theme 只负责配色和字号，字体单独装）
+        theme::install_fonts(ctx, &app.font);
+        app.applied_font = Some(app.font.clone());
+
+        // 恢复上次的队列：进程被杀、关机、或者没点「清空」就关窗，下次打开还能接着弄
+        for it in persist::load_session() {
+            let Ok(meta) = std::fs::metadata(&it.src) else {
+                continue;
+            };
+            let name = it
+                .src
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| String::from("未命名"));
+            let mut item = QueueItem::new(name, Some(it.src.clone()), meta.len());
+            item.status = it.status;
+            item.out_path = it.out;
+            item.out_size = it.out_size;
+            let idx = app.items.len();
+            app.items.push(item);
+            app.thumbs.push(app.epoch, idx, &it.src, Kind::Meta);
+        }
+        app
+    }
+
+    /// 解析主题 + 强调色，变了就重建样式
+    ///
+    /// 每帧都调，但只有 (深色, 强调色) 真的变了才会付出重建代价。
+    fn sync_theme(&mut self, ctx: &egui::Context) {
+        // 跟随系统强调色时隔一会儿重读一次：用户在设置里换色能跟上
+        if self.accent == Accent::System {
+            let stale = self
+                .sys_accent_at
+                .map(|t| t.elapsed() >= Duration::from_secs(2))
+                .unwrap_or(true);
+            if stale {
+                self.sys_accent_at = Some(Instant::now());
+                if let Some(c) = system_accent() {
+                    self.sys_accent = Some(c);
+                }
+            }
+        }
+
+        ctx.set_theme(pref_of(self.theme));
+        self.dark = ctx.theme() == egui::Theme::Dark;
+
+        // 字号要量化到整数物理像素，量化结果依赖物理像素比。物理像素比变了
+        // （拖到别的显示器、或者系统缩放改了）就得重新写一遍样式。
+        let ppp = ctx.pixels_per_point();
+        theme::set_pixels_per_point(ppp);
+
+        let accent = self.accent_color();
+        if self.applied != Some((self.dark, accent, ppp)) {
+            theme::apply_style(ctx, accent);
+            self.applied = Some((self.dark, accent, ppp));
+        }
+
+        // 字体只在真的换了才重装：装一次要读几 MB 字体、重建整张字形图集
+        if self.applied_font.as_deref() != Some(self.font.as_str()) {
+            theme::install_fonts(ctx, &self.font);
+            self.applied_font = Some(self.font.clone());
+        }
+    }
+
+    /// 当前实际使用的强调色；None 表示用该主题的默认色
+    fn accent_color(&self) -> Option<Color32> {
+        match self.accent {
+            Accent::System => self.sys_accent,
+            Accent::Rgb(v) => Some(rgb_of(v)),
+        }
+    }
+
+    fn palette(&self) -> Palette {
+        Palette::of(self.dark, self.accent_color())
+    }
+
+    /// 参数有没有还没写盘的改动
+    fn settings_dirty(&self, s: &Settings) -> bool {
+        s != &self.store.settings
+            || self.theme != self.store.theme
+            || self.accent != self.store.accent
+            || self.font != self.store.font
+    }
+
+    /// 改完等 600ms 再落盘
+    fn autosave_tick(&mut self) {
+        if !self.persist_ok {
+            return;
+        }
+        if !self.settings_dirty(&self.settings) {
+            self.dirty_at = None;
+            return;
+        }
+        let now = Instant::now();
+        match self.dirty_at {
+            None => self.dirty_at = Some(now),
+            Some(t) if now.duration_since(t) >= AUTOSAVE_DEBOUNCE => self.flush_settings(),
+            Some(_) => {}
+        }
+    }
+
+    fn flush_settings(&mut self) {
+        if !self.persist_ok {
+            return;
+        }
+        self.store.settings = self.settings.clone();
+        self.store.theme = self.theme;
+        self.store.accent = self.accent;
+        self.store.font = self.font.clone();
+        match persist::save(&self.store) {
+            Ok(()) => self.dirty_at = None,
+            Err(e) => {
+                self.dirty_at = None;
+                self.toast = format!("设置没能保存：{e}");
+            }
+        }
+    }
+
+    fn save_preset(&mut self, name: String) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let profile = Profile::of(&self.settings);
+        if let Some(p) = self.store.custom.iter_mut().find(|p| p.name == name) {
+            p.profile = profile;
+            self.toast = format!("预设「{name}」已更新");
+        } else {
+            self.store.custom.push(persist::Preset {
+                name: name.clone(),
+                profile,
+            });
+            self.toast = format!("已保存预设「{name}」");
+        }
+        self.flush_settings();
+    }
+
+    fn delete_preset(&mut self, name: &str) {
+        self.store.custom.retain(|p| p.name != name);
+        self.toast = format!("已删除预设「{name}」");
+        self.flush_settings();
+    }
+
+    fn checked_count(&self) -> usize {
+        self.items.iter().filter(|i| i.checked).count()
+    }
+
+    fn done_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|i| i.checked && matches!(i.status, ItemStatus::Done | ItemStatus::Skipped))
+            .count()
+    }
+
+    fn total_src(&self) -> u64 {
+        self.items.iter().filter(|i| i.checked).map(|i| i.src_size).sum()
+    }
+
+    fn total_out(&self) -> u64 {
+        self.items
+            .iter()
+            .filter(|i| i.checked && i.status == ItemStatus::Done)
+            .filter_map(|i| i.out_size)
+            .sum()
+    }
+
+    /// 统计队列在给定尺寸设置下的结果：会缩放的、已经是目标尺寸的、因不放大而保持的
+    fn resize_stats(&self, s: &Settings) -> (usize, usize, usize) {
+        let (mut scaled, mut same, mut kept) = (0, 0, 0);
+        for item in self.items.iter().filter(|i| i.checked) {
+            let Some((w, h)) = item.dims else { continue };
+            let Some(d) = target_dims(s, w, h) else {
+                continue;
+            };
+            if d.changed_from(w, h) {
+                scaled += 1;
+            } else {
+                same += 1;
+                if d.kept_original {
+                    kept += 1;
+                }
+            }
+        }
+        (scaled, same, kept)
+    }
+
+    /// 导入。**只做廉价操作**：统计体积、入队、给后台排一条「读尺寸」任务。
+    ///
+    /// 之前这里对每张图同步 `image::open()` 生成缩略图，91 张 6–10 MB 的相机照片
+    /// 等于在 UI 线程上连解 90 多张 24 MP 大图，窗口直接未响应。
+    fn add_files(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        let before = self.items.len();
+        let mut queued = Vec::new();
+
+        for path in paths {
+            if !is_supported(&path) {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() == 0 {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| String::from("未命名"));
+            let idx = self.items.len();
+            self.items.push(QueueItem::new(name, Some(path.clone()), meta.len()));
+            queued.push((idx, path));
+        }
+
+        for (idx, path) in &queued {
+            self.thumbs.push(self.epoch, *idx, path, Kind::Meta);
+        }
+
+        let added = self.items.len() - before;
+        if added > 0 {
+            self.toast = format!("已加入 {} 张图片，点「开始压缩」处理", added);
+            if self.items.len() == added {
+                self.selected = 0;
+            }
+            ctx.request_repaint();
+        } else {
+            self.toast = String::from("没有识别到支持的图片格式");
+        }
+        // 队列变了就记一笔，崩溃/关窗之后还能恢复
+        self.save_session();
+    }
+
+    fn add_folder(&mut self, ctx: &egui::Context) {
+        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        let mut found = Vec::new();
+        collect_images(&dir, &mut found, 0);
+        found.truncate(500);
+        self.add_files(ctx, found);
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        let settings = self.settings.clone();
+
+        // 先探一次输出目录：系统的「受控文件夹访问」/杀软会拦未签名程序写用户目录，
+        // 等压完再报「拒绝访问」既浪费 CPU 又让人以为编码器坏了
+        if let Some(bad) = self.blocked_out_dir(&settings) {
+            self.toast = format!(
+                "输出目录不可写：{}（受控文件夹访问或权限拦截）。把「保存位置」改到程序所在目录这类可写位置，或在安全中心允许本程序",
+                bad.display()
+            );
+            return;
+        }
+
+        // 上次被打断时留下的 .pictmp 清掉，不然输出目录里会攒一堆半成品
+        for dir in self.out_dirs(&settings) {
+            clean_temp_files(&dir);
+        }
+
+        let mut jobs = Vec::new();
+        // 「文件夹名+序号」按队列顺序编号，跳过的项不占号
+        let mut seq = 0usize;
+        for (idx, item) in self.items.iter_mut().enumerate() {
+            if !item.checked {
+                continue;
+            }
+            let Some(src) = item.path.clone() else {
+                continue;
+            };
+            item.reset();
+            seq += 1;
+            jobs.push(Job {
+                idx,
+                seq,
+                src,
+                settings: settings.clone(),
+            });
+        }
+
+        if jobs.is_empty() {
+            self.toast = String::from("队列里没有可处理的图片");
+            return;
+        }
+
+        self.phase = Phase::Running;
+        self.progress = 0.0;
+        self.started_at = Some(Instant::now());
+        self.preview_for = None;
+        self.toast = format!("正在压缩 {} 张…", jobs.len());
+
+        let workers = settings.concurrency as usize;
+        self.pool = Some(Pool::spawn(jobs, workers, ctx.clone()));
+    }
+
+    fn stop(&mut self) {
+        if let Some(pool) = self.pool.as_ref() {
+            pool.cancel();
+        }
+        self.toast = String::from("已请求停止，正在收尾…");
+        self.save_session();
+    }
+
+    /// 收后台回传的尺寸与缩略图。
+    ///
+    /// 纹理必须在主线程建（`load_texture` 会改 egui 的资源表），
+    /// 但解码已经在别的线程做完了，这里只是一次显存上传，几微秒。
+    fn poll_thumbs(&mut self, ctx: &egui::Context) {
+        while let Ok(msg) = self.thumb_rx.try_recv() {
+            if msg.epoch != self.epoch {
+                continue;
+            }
+            let Some(item) = self.items.get_mut(msg.idx) else {
+                continue;
+            };
+            if let Some(d) = msg.dims {
+                item.dims = Some(d);
+            }
+            if let Some((w, h, px)) = msg.pixels {
+                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
+                item.thumb = Some(ctx.load_texture(
+                    format!("thumb:{}:{}", self.epoch, msg.idx),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+    }
+
+    /// 收后台解码好的预览图
+    ///
+    /// `preview_for` 既是「已装好的 key」也是「已下单的 key」：
+    /// 用户快速上下切图时，先回来的旧结果 key 对不上，直接丢掉。
+    fn poll_preview(&mut self, ctx: &egui::Context) {
+        while let Ok(msg) = self.preview_rx.try_recv() {
+            if msg.epoch != self.epoch || Some(msg.key) != self.preview_for {
+                continue;
+            }
+            self.preview_tex = None;
+            self.out_tex = None;
+            self.preview_dims = None;
+
+            if let Some((w, h, px)) = msg.src {
+                self.preview_dims = Some((w, h));
+                self.preview_tex = Some(ctx.load_texture(
+                    format!("preview-src:{}:{}", self.epoch, msg.key.0),
+                    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px),
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+            if let Some((w, h, px)) = msg.out {
+                self.out_tex = Some(ctx.load_texture(
+                    format!("preview-out:{}:{}", self.epoch, msg.key.0),
+                    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px),
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+    }
+
+    fn has_output(&self) -> bool {
+        self.items
+            .get(self.selected)
+            .and_then(|i| i.out_path.as_ref())
+            .is_some()
+    }
+
+    /// 收结果、更新状态
+    fn poll_pool(&mut self, _ctx: &egui::Context) {
+        let mut touched_selected = false;
+        let mut got_msg = false;
+
+        {
+            let Some(pool) = self.pool.as_mut() else {
+                return;
+            };
+            for msg in pool.drain() {
+                got_msg = true;
+                match msg {
+                    Msg::Started(i) => {
+                        if let Some(it) = self.items.get_mut(i) {
+                            it.status = ItemStatus::Working;
+                        }
+                    }
+                    Msg::Done(i, o) => {
+                        if let Some(it) = self.items.get_mut(i) {
+                            if o.skipped {
+                                it.status = ItemStatus::Skipped;
+                            } else {
+                                it.status = ItemStatus::Done;
+                                it.out_size = Some(o.out_size);
+                            }
+                            it.out_path = Some(o.out_path.clone());
+                            it.out_dims = Some(o.out_dims);
+                            it.ms = Some(o.ms);
+                            it.quality = Some(o.quality);
+                            it.colors = o.colors;
+                            it.note = o.note.clone();
+                        }
+                        if i == self.selected {
+                            touched_selected = true;
+                        }
+                        pool.processed += 1;
+                    }
+                    Msg::Failed(i, e) => {
+                        if let Some(it) = self.items.get_mut(i) {
+                            it.status = ItemStatus::Failed;
+                            it.note = Some(e);
+                        }
+                        if i == self.selected {
+                            touched_selected = true;
+                        }
+                        pool.processed += 1;
+                    }
+                }
+            }
+        }
+
+        if touched_selected {
+            self.preview_for = None;
+        }
+
+        let (processed, total) = match self.pool.as_ref() {
+            Some(p) => (p.processed, p.total),
+            None => return,
+        };
+        self.progress = processed as f32 / total.max(1) as f32;
+
+        if processed >= total {
+            self.last_elapsed = self
+                .started_at
+                .map(|t| t.elapsed())
+                .unwrap_or(Duration::ZERO);
+            self.phase = Phase::Done;
+            self.pool = None;
+            self.progress = 1.0;
+
+            let failed = self
+                .items
+                .iter()
+                .filter(|i| i.checked && i.status == ItemStatus::Failed)
+                .count();
+            let src = self.total_src();
+            let out = self.total_out();
+            let pct = 1.0 - out as f32 / src.max(1) as f32;
+            self.toast = if failed > 0 {
+                format!("完成 {}，失败 {} · 用时 {:.1}s", self.done_count(), failed, self.last_elapsed.as_secs_f32())
+            } else {
+                format!(
+                    "完成 {} 张 · {} → {}（{}）· 用时 {:.1}s",
+                    self.done_count(),
+                    human_size(src),
+                    human_size(out),
+                    ratio_text(pct),
+                    self.last_elapsed.as_secs_f32()
+                )
+            };
+            // 一批压完就把结果记进会话：这时关窗口/断电，下次打开还能看到哪些已完成
+            self.save_session();
+        } else if got_msg {
+            self.save_session();
+        }
+    }
+
+    /// 选中项变了就下单让后台解码预览图，主线程不等
+    fn sync_preview(&mut self, _ctx: &egui::Context) {
+        let key = (self.selected, self.has_output());
+        if self.preview_for == Some(key) {
+            return;
+        }
+        self.preview_for = Some(key);
+        self.preview_tex = None;
+        self.out_tex = None;
+        self.preview_dims = None;
+
+        let Some(item) = self.items.get(self.selected) else {
+            return;
+        };
+        let Some(src) = item.path.clone() else {
+            return;
+        };
+        let out = item.out_path.clone();
+        self.preview_worker.push(PreviewJob {
+            epoch: self.epoch,
+            key,
+            src,
+            out,
+        });
+    }
+
+    // ---------------- 各区域渲染 ----------------
+
+    /// 自绘标题栏（系统边框已经关掉）。
+    ///
+    /// 左侧商标与名字、右侧系统按钮；中间整条是拖动区。
+    /// 拖动/双击最大化/贴边吸附都交给系统（`win.rs` 把这块命中测试成 `HTCAPTION`），
+    /// 所以这里不需要自己处理鼠标拖动——除非钩子没装上，那才退回 egui 的 StartDrag。
+    fn titlebar(&mut self, ui: &mut egui::Ui) {
+        const H: f32 = 46.0;
+        /// 三枚系统按钮的总宽（46×3），齿轮要排在它们左边
+        const BUTTONS_W: f32 = 138.0;
+
+        let ctx = ui.ctx().clone();
+        let p = self.palette();
+        let ppp = ctx.pixels_per_point();
+        let maxed = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+        let mut toggle_settings = false;
+        let mut controls_left = 0.0f32;
+
+        egui::Panel::top("titlebar")
+            .exact_size(H)
+            .frame(egui::Frame::new().fill(p.panel))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+
+                // 系统按钮：贴右上角，46×32，彼此间距 0 —— 和原生窗口一致
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if window_button(ui, WinButton::Close, p).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    let kind = if maxed {
+                        WinButton::Restore
+                    } else {
+                        WinButton::Maximize
+                    };
+                    if window_button(ui, kind, p).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+                    }
+                    if window_button(ui, WinButton::Minimize, p).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                });
+
+                // 从右往左排：系统按钮 → 关于 → 齿轮 → 状态灯。
+                // 系统按钮是 46 高、图标居中在 23，所以这几个也得按标题栏中线摆，
+                // 否则和最小化那排差半个头
+                let mut right = rect.right() - BUTTONS_W;
+                let info_c = Pos2::new(right - 22.0, rect.center().y);
+                if icon_button(ui, "about", info_c, 30.0, Icon::Info, self.about_open, p).clicked()
+                {
+                    self.about_open = true;
+                }
+                right -= 44.0;
+
+                let gear_c = Pos2::new(right - 22.0, rect.center().y);
+                if gear_button(ui, gear_c, 30.0, self.settings_open, p).clicked() {
+                    toggle_settings = true;
+                }
+                right -= 44.0;
+
+                // 「本地批量压缩 · 不联网」：第一眼就该看到的承诺，不放进设置页
+                let lamp = privacy_lamp(ui, right - 4.0, rect.center().y, p);
+                controls_left = lamp.left() - 6.0;
+
+                // 品牌区：只有标志 + 名字，标语挪到右上角的状态胶囊里了
+                let icon = Rect::from_min_size(
+                    Pos2::new(rect.left() + 14.0, rect.center().y - 13.0),
+                    Vec2::splat(26.0),
+                );
+                logo(ui.painter(), icon, p.accent);
+
+                let name = ui
+                    .painter()
+                    .layout_no_wrap(String::from("PicPress"), theme::bold_font(16.0), p.text);
+                let cy = rect.center().y;
+                let x0 = icon.right() + 11.0;
+                ui.painter().galley(
+                    theme::snap(&ctx, Pos2::new(x0, cy - name.size().y / 2.0)),
+                    name,
+                    p.text,
+                );
+
+                // 告诉 Win32 哪一块能拖动、哪一块是真控件
+                #[cfg(target_os = "windows")]
+                win::set_zones(
+                    (H * ppp).round() as i32,
+                    ((rect.right() - controls_left + 6.0) * ppp).round() as i32,
+                );
+
+                // 钩子没装上时的退路：自己发 StartDrag / 双击最大化
+                if !self.win_hooked {
+                    let drag_rect = Rect::from_min_max(
+                        rect.min,
+                        Pos2::new(controls_left, rect.bottom()),
+                    );
+                    let resp = ui.interact(
+                        drag_rect,
+                        ui.scope_id().with("title-drag"),
+                        Sense::click_and_drag(),
+                    );
+                    if resp.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    if resp.double_clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+                    }
+                }
+            });
+
+        if toggle_settings {
+            self.settings_open = !self.settings_open;
+            self.reset_armed = false;
+        }
+    }
+    /// 底部状态栏（对照轻压）：左边四组统计数字，中间贯穿式进度胶囊，
+    /// 右边「打开输出目录」+ 主按钮（压完变「重新压缩」）。
+    ///
+    /// 统计块统一成「小灰标签 + 大号数字」两行。之前是一行挤着
+    /// 「0% 0/6 张 · 原始 7.36 MB」，字号一样、没有层级，扫一眼抓不到重点。
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
+        let ctx = ui.ctx().clone();
+
+        // 进度平滑：差得远时追得快，快到了慢慢收，数字和条都不会一格格跳
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.1);
+        let target = self.progress.clamp(0.0, 1.0);
+        let diff = target - self.shown_progress;
+        if diff.abs() > 0.002 {
+            self.shown_progress += diff * (1.0 - (-dt * 11.0).exp());
+            ctx.request_repaint();
+        } else {
+            self.shown_progress = target;
+        }
+
+        let done = self.done_count();
+        let checked = self.checked_count();
+        let src = self.total_src();
+        let out = self.total_out();
+        let has_out = out > 0;
+        let saved = src.saturating_sub(out);
+        let ratio = if has_out {
+            1.0 - out as f32 / src.max(1) as f32
+        } else {
+            0.0
+        };
+
+        let can = checked > 0;
+        let running = self.phase == Phase::Running;
+        let restart = !running && (self.phase == Phase::Done || has_out);
+        let shown = self.shown_progress;
+        let pct = format!("{:.0}%", shown * 100.0);
+
+        let saved_s = if has_out {
+            human_size(saved)
+        } else {
+            String::from("—")
+        };
+        let src_s = human_size(src);
+        let out_s = if has_out {
+            human_size(out)
+        } else {
+            String::from("—")
+        };
+        let ratio_s = ratio_text(ratio);
+        let cnt_s = format!("{done} / {checked}");
+        let dim_text = p.text_dim;
+
+        let (mut start, mut stop, mut open_out) = (false, false, false);
+
+        egui::Panel::bottom("status")
+            .exact_size(64.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(16, 0)),
+            )
+            .show(ui, |ui| {
+                // 顶部一道分隔线：状态栏和上面的内容不能糊成一片
+                let bar = ui.max_rect();
+                ui.painter()
+                    .hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.stroke));
+
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+
+                    // ---- 左：四组统计 ----
+                    stat(
+                        ui,
+                        "累计节省",
+                        &saved_s,
+                        if has_out {
+                            Some((ratio_s.as_str(), p.good))
+                        } else {
+                            None
+                        },
+                        if has_out { p.text } else { dim_text },
+                        p,
+                    );
+                    vsep(ui, p);
+                    stat(ui, "原始", &src_s, None, p.text, p);
+                    stat(
+                        ui,
+                        "输出",
+                        &out_s,
+                        None,
+                        if has_out { p.text } else { dim_text },
+                        p,
+                    );
+                    stat(ui, "完成", &cnt_s, None, p.text, p);
+                    vsep(ui, p);
+
+                    // ---- 中：贯穿式进度胶囊（占满剩下的宽度）----
+                    let buttons_w = if has_out { 140.0 + 8.0 } else { 0.0 } + 138.0 + 14.0;
+                    let bar_w = (ui.available_width() - buttons_w).max(110.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(bar_w, 44.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(RichText::new("进度").size(12.0).color(p.text_dim));
+                                ui.label(
+                                    RichText::new(&pct)
+                                        .font(theme::bold_font(12.0))
+                                        .color(p.accent),
+                                );
+                            });
+                            ui.add_space(4.0);
+                            progress_capsule(ui, shown, p);
+                        },
+                    );
+
+                    // ---- 右：打开输出目录 + 主按钮 ----
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (label, icon) = if running {
+                            ("停止", Some(Icon::Stop))
+                        } else if restart {
+                            ("重新压缩", Some(Icon::Play))
+                        } else {
+                            ("开始压缩", Some(Icon::Play))
+                        };
+                        let enabled = if running { true } else { can };
+                        if primary_button_icon(ui, label, icon, 138.0, p, enabled).clicked() {
+                            if running {
+                                stop = true;
+                            } else if can {
+                                start = true;
+                            }
+                        }
+                        if has_out
+                            && outline_button(ui, "打开输出目录", Some(Icon::Folder), 140.0, p)
+                                .clicked()
+                        {
+                            open_out = true;
+                        }
+                    });
+                });
+            });
+
+        if stop {
+            self.stop();
+        }
+        if start {
+            self.start(&ctx);
+        }
+        if open_out {
+            self.open_output_dir();
+        }
+    }
+
+    /// 清空队列。菜单和队列面板上的「清空」都走这里，别各写一份。
+    fn clear_queue(&mut self) {
+        for item in self.items.iter_mut() {
+            item.reset();
+        }
+        self.items.clear();
+        self.selected = 0;
+        self.preview_for = None;
+        // 旧任务全部作废：不清掉的话后台还在解已经删掉的图
+        self.epoch += 1;
+        self.thumbs.clear();
+        self.toast = String::from("队列已清空");
+        // 会话也清掉，下次打开不会又冒出来
+        self.save_session();
+    }
+
+    /// 打开这批结果的输出目录。
+    ///
+    /// 优先跟结果走（每张图可能落在各自的原目录），没有结果才退回设置里
+    /// 指定的目录，最后兜底到第一张图的目录——总比点了没反应强。
+    fn open_output_dir(&mut self) {
+        let from_out = self
+            .items
+            .iter()
+            .filter_map(|i| i.out_path.as_ref())
+            .next()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let configured = {
+            let d = self.settings.out_dir.trim();
+            if !d.is_empty() && d != "与原图同目录" && Path::new(d).is_dir() {
+                Some(PathBuf::from(d))
+            } else {
+                None
+            }
+        };
+        let from_src = self
+            .items
+            .iter()
+            .filter_map(|i| i.path.as_ref())
+            .next()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        match from_out.or(configured).or(from_src) {
+            Some(d) => open_in_explorer(&d),
+            None => self.toast = String::from("还没有可打开的位置：先加入图片或设置输出目录"),
+        }
+    }
+
+    /// 提示浮层：文案一变就在预览区底部浮一条，几秒后淡出。
+    ///
+    /// 状态栏里那行常驻小字删掉了——提示只在「刚发生」时有意义，之后就是噪声，
+    /// 而且它和「开始压缩」挤在同一行。错误类文案留久一点（6s），别让人错过。
+    fn toast_overlay(&mut self, ctx: &egui::Context) {
+        if self.toast != self.toast_seen {
+            self.toast_seen = self.toast.clone();
+            self.toast_at = Some(Instant::now());
+        }
+        let Some(at) = self.toast_at else {
+            return;
+        };
+        let text = self.toast.clone();
+        if text.trim().is_empty() {
+            return;
+        }
+        let is_error =
+            text.contains("失败") || text.contains("错误") || text.contains("没能") || text.contains("不可写");
+        let hold: f32 = if is_error { 6.0 } else { 3.0 };
+        let age = at.elapsed().as_secs_f32();
+        if age > hold + 0.4 {
+            self.toast_at = None;
+            return;
+        }
+        // 最后 0.4s 淡出
+        let a = if age <= hold {
+            1.0
+        } else {
+            (1.0 - (age - hold) / 0.4).clamp(0.0, 1.0)
+        };
+
+        let p = self.palette();
+        let fg = if is_error { Color32::WHITE } else { p.text }.gamma_multiply(a);
+        let bg = if is_error {
+            p.bad.gamma_multiply(0.92 * a)
+        } else {
+            p.panel_alt.gamma_multiply(0.97 * a)
+        };
+        let border = if is_error {
+            p.bad.gamma_multiply(a)
+        } else {
+            p.stroke.gamma_multiply(a)
+        };
+        let font = theme::font(13.0);
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("picpress-toast"));
+        let painter = ctx.layer_painter(layer);
+        let galley = painter.layout(text, font, fg, 560.0);
+        let pad = Vec2::new(16.0, 9.0);
+        let size = galley.size() + pad * 2.0;
+        let content = ctx.content_rect();
+        let center = Pos2::new(content.center().x, content.bottom() - 152.0);
+        let rect = Rect::from_center_size(center, size);
+
+        // 投影 + 底色 + 描边
+        painter.rect_filled(
+            rect.translate(Vec2::new(0.0, 2.0)).expand(2.0),
+            11.0,
+            Color32::from_black_alpha((28.0 * a) as u8),
+        );
+        painter.rect_filled(rect, 10.0, bg);
+        painter.rect_stroke(rect, 10.0, Stroke::new(1.0, border), StrokeKind::Inside);
+        painter.galley(rect.min + pad, galley, fg);
+
+        if a < 1.0 {
+            ctx.request_repaint();
+        }
+    }
+
+    /// 当前这批图实际会写到哪里（「与原图同目录」时取第一张图所在目录）
+    fn out_dir_now(&self) -> PathBuf {
+        let d = self.settings.out_dir.trim();
+        if !d.is_empty() && d != "与原图同目录" {
+            return PathBuf::from(d);
+        }
+        self.items
+            .iter()
+            .filter_map(|i| i.path.as_ref())
+            .next()
+            .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+    }
+
+    /// 目录可写性（带 2 秒缓存），给参数面板的常驻提示用
+    fn out_writable(&mut self, dir: &Path) -> bool {
+        if let Some((d, ok, at)) = &self.out_probe {
+            if d.as_path() == dir && at.elapsed() < Duration::from_secs(2) {
+                return *ok;
+            }
+        }
+        let ok = probe_dir_writable(dir);
+        self.out_probe = Some((dir.to_path_buf(), ok, Instant::now()));
+        ok
+    }
+
+    /// 这次批次会写到的全部目录（去重）
+    fn out_dirs(&self, s: &Settings) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let d = s.out_dir.trim();
+        if !d.is_empty() && d != "与原图同目录" {
+            dirs.push(PathBuf::from(d));
+        } else {
+            for item in self.items.iter().filter(|i| i.checked) {
+                if let Some(dir) = item.path.as_ref().and_then(|p| p.parent()) {
+                    let pb = dir.to_path_buf();
+                    if !dirs.contains(&pb) {
+                        dirs.push(pb);
+                    }
+                }
+            }
+        }
+        dirs
+    }
+
+    /// 队列 → 会话记录（给 `persist::save_session` 用）
+    fn session_items(&self) -> Vec<persist::SessionItem> {
+        self.items
+            .iter()
+            .filter_map(|i| {
+                let src = i.path.clone()?;
+                Some(persist::SessionItem {
+                    status: i.status,
+                    src,
+                    out: i.out_path.clone(),
+                    out_size: i.out_size,
+                })
+            })
+            .collect()
+    }
+
+    /// 把当前队列写进会话文件（失败就算了，不影响正在做的事）
+    fn save_session(&self) {
+        let _ = persist::save_session(&self.session_items());
+    }
+
+    /// 开压之前先确认输出目录能写：等压完才报「拒绝访问」是最烦人的
+    fn blocked_out_dir(&self, s: &Settings) -> Option<PathBuf> {
+        self.out_dirs(s).into_iter().find(|d| !probe_dir_writable(d))
+    }
+
+    /// 「关于」窗口：版本号来自 Cargo，一句话说清这是个什么工具
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.about_open {
+            return;
+        }
+        let p = self.palette();
+        let mut close = false;
+        let (w, h) = (486.0, 356.0);
+        let full = Rect::from_center_size(ctx.content_rect().center(), Vec2::new(w, h));
+
+        egui::Area::new(egui::Id::unique("about-page"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(full.min)
+            .show(ctx, |ui| {
+                ui.painter().add(
+                    egui::epaint::Shadow {
+                        offset: [0, 8],
+                        blur: 24,
+                        spread: 0,
+                        color: Color32::from_black_alpha(40),
+                    }
+                    .as_shape(full, 12.0),
+                );
+                ui.painter().rect_filled(full, 12.0, p.panel);
+                ui.painter().rect_stroke(
+                    full,
+                    12.0,
+                    Stroke::new(1.0, p.stroke),
+                    StrokeKind::Inside,
+                );
+
+                let head = Rect::from_min_size(full.min, Vec2::new(w, 44.0));
+                dialog_header(ui, head, "关于 PicPress", p, &mut close);
+
+                let body = Rect::from_min_max(Pos2::new(full.left(), head.bottom()), full.max);
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(body.shrink2(Vec2::new(20.0, 16.0))),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            let icon =
+                                Rect::from_min_size(ui.cursor().min, Vec2::splat(44.0));
+                            logo(ui.painter(), icon, p.accent);
+                            ui.add_space(54.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("PicPress")
+                                        .font(theme::bold_font(18.0))
+                                        .color(p.text),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "版本 {}",
+                                        env!("CARGO_PKG_VERSION")
+                                    ))
+                                    .size(13.0)
+                                    .color(p.text_dim),
+                                );
+                            });
+                        });
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new(
+                                "本地批量图片压缩：JPEG / PNG / WebP 真实重编码，参数与结果都落盘。",
+                            )
+                            .size(13.0)
+                            .color(p.text_dim),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "纯原生 GPU 渲染，没有 Electron / WebView，不联网、不上传。",
+                            )
+                            .size(13.0)
+                            .color(p.text_dim),
+                        );
+
+                        // ---- 自检 ----
+                        // 写入失败（os error 5）只能靠现场判断，所以把三个关键位置的
+                        // 可写性直接摆出来：用户截图一发就知道卡在哪
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("自检 · 写入位置")
+                                .font(theme::bold_font(13.0))
+                                .color(p.text),
+                        );
+                        ui.add_space(4.0);
+                        let cfg = persist::config_path();
+                        let out_dir = self.out_dir_now();
+                        let exe_dir = std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                            .unwrap_or_else(|| PathBuf::from("."));
+                        for (label, path, is_dir) in [
+                            ("配置", cfg.clone(), false),
+                            ("输出", out_dir.clone(), true),
+                            ("程序", exe_dir.clone(), true),
+                        ] {
+                            let ok = if is_dir {
+                                probe_dir_writable(&path)
+                            } else {
+                                persist::writable(&path)
+                            };
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(
+                                    RichText::new(label).size(12.0).color(p.text_dim),
+                                );
+                                let avail = (ui.available_width() - 56.0).max(80.0);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(avail, 18.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(path.display().to_string())
+                                                    .size(12.0)
+                                                    .color(p.text_dim),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                                let (color, text) = if ok {
+                                    (p.good, "可写")
+                                } else {
+                                    (p.bad, "不可写")
+                                };
+                                ui.label(RichText::new(text).size(12.0).color(color));
+                            });
+                        }
+                    },
+                );
+            });
+
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.about_open = false;
+        }
+    }
+    fn queue_panel(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
+        egui::Panel::left("queue")
+            .resizable(true)
+            .default_size(364.0)
+            .size_range(300.0..=560.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                let ctx = ui.ctx().clone();
+                ui.add_space(12.0);
+
+                // 两个按钮等宽、整组居中：左对齐看着像没摆正，尤其面板调宽以后。
+                // 注意 add_space 是沿布局方向加空——竖排里调用就是往下推，
+                // 必须放在 horizontal 里才是横向留白
+                const BTN_W: f32 = 104.0;
+                const BTN_GAP: f32 = 8.0;
+                let pad = ((ui.available_width() - (BTN_W * 2.0 + BTN_GAP)) / 2.0).max(0.0);
+                ui.horizontal(|ui| {
+                    if pad > 0.0 {
+                        ui.add_space(pad);
+                    }
+                    ui.spacing_mut().item_spacing.x = BTN_GAP;
+                    if add_button(ui, "添加图片", BTN_W, p).clicked() {
+                        if let Some(files) = rfd::FileDialog::new()
+                            .add_filter(
+                                "图片",
+                                &["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "ico"],
+                            )
+                            .pick_files()
+                        {
+                            self.add_files(&ctx, files);
+                        }
+                    }
+                    if add_button(ui, "添加文件夹", BTN_W, p).clicked() {
+                        self.add_folder(&ctx);
+                    }
+                });
+                ui.add_space(12.0);
+
+                // 标题行放进定高容器里：左边是 16 号粗字、右边是 32 高的幽灵按钮，
+                // 直接 horizontal 会让左边那行按「当前行高」先落位，右边按钮出现后
+                // 行变高了，两者基线就差一两像素
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 32.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new("队列")
+                                .font(theme::bold_font(16.0))
+                                .color(p.text),
+                        );
+                        chip(ui, &format!("{}", self.items.len()), p.text_dim, p.input_bg);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ghost_button(ui, "全选", 44.0, p).clicked() {
+                                for item in self.items.iter_mut() {
+                                    item.checked = true;
+                                }
+                            }
+                            if ghost_button(ui, "反选", 44.0, p).clicked() {
+                                for item in self.items.iter_mut() {
+                                    item.checked = !item.checked;
+                                }
+                            }
+                            if ghost_button(ui, "清空", 44.0, p).clicked() {
+                                self.clear_queue();
+                            }
+                        });
+                    },
+                );
+
+                ui.add_space(10.0);
+
+                if self.items.is_empty() {
+                    ui.add_space(36.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("还没有图片").size(15.0).color(p.text_dim));
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("把图片或整个文件夹拖进窗口")
+                                .size(13.0)
+                                .color(p.text_dim.gamma_multiply(0.8)),
+                        );
+                    });
+                    return;
+                }
+
+                let selected = self.selected;
+                let mut clicked_row = None;
+                let total = self.items.len();
+                let epoch = self.epoch;
+                // 拆开借用：闭包里要同时改 items、往 thumbs 里塞任务
+                let items = &mut self.items;
+                let thumbs = &self.thumbs;
+
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show_rows(ui, ROW_HEIGHT, total, |ui, range| {
+                        // 缩略图只给看得见的行要：90 张全解码要十几秒，而一屏只有十几行
+                        for i in range.clone() {
+                            let item = &mut items[i];
+                            if item.thumb.is_none() && !item.thumb_req {
+                                if let Some(path) = item.path.clone() {
+                                    item.thumb_req = true;
+                                    thumbs.push(epoch, i, &path, Kind::Thumb);
+                                }
+                            }
+                        }
+
+                        for i in range {
+                            let item = &mut items[i];
+                            let is_sel = i == selected;
+
+                            // 整行先占一块点击区，再画内容：egui 的命中测试里
+                            // **后注册的控件在上面**，所以勾选框照样抢得到自己的点击。
+                            // 之前把行点击放在最后注册，结果整行都被它吃掉，勾选框点不动。
+                            let row_rect = Rect::from_min_size(
+                                ui.cursor().min,
+                                Vec2::new(ui.available_width(), ROW_HEIGHT),
+                            );
+                            let row_resp =
+                                ui.interact(row_rect, ui.scope_id().with(("row", i)), Sense::click());
+                            let bg = if is_sel {
+                                p.selection
+                            } else if row_resp.hovered() {
+                                p.hover.gamma_multiply(0.55)
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            ui.painter().rect_filled(row_rect, 9.0, bg);
+                            if is_sel {
+                                // 选中行加一道强调色描边：只靠底色的话，
+                                // 深色主题下和悬停底几乎分不出来
+                                ui.painter().rect_stroke(
+                                    row_rect,
+                                    9.0,
+                                    Stroke::new(1.0, p.accent.gamma_multiply(0.45)),
+                                    StrokeKind::Inside,
+                                );
+                            }
+
+                            let name = item.name.clone();
+                            let status = item.status;
+                            let ext = item
+                                .path
+                                .as_ref()
+                                .and_then(|q| q.extension())
+                                .map(|e| e.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            let dir = item
+                                .path
+                                .as_ref()
+                                .and_then(|q| q.parent())
+                                .map(|d| d.display().to_string())
+                                .unwrap_or_default();
+                            let src_size = item.src_size;
+                            let out_size = item.out_size;
+                            let ratio = item.saved_ratio();
+                            let dims = item.dims;
+                            let note = item.note.clone().unwrap_or_default();
+
+                            let (st_fg, st_bg, st_icon) = match status {
+                                ItemStatus::Done => {
+                                    (p.good, p.good.gamma_multiply(0.14), Some(Icon::Check))
+                                }
+                                ItemStatus::Working => {
+                                    (p.accent, p.accent.gamma_multiply(0.16), None)
+                                }
+                                ItemStatus::Failed => {
+                                    (p.bad, p.bad.gamma_multiply(0.14), Some(Icon::Alert))
+                                }
+                                ItemStatus::Skipped => {
+                                    (p.warn, p.warn.gamma_multiply(0.14), Some(Icon::Alert))
+                                }
+                                ItemStatus::Pending => (p.text_dim, p.input_bg, None),
+                            };
+                            // 徽章宽度先量出来：文件名那一列要让位，不能靠截断硬挤
+                            let badge_w = {
+                                let g = ui.painter().layout_no_wrap(
+                                    status.label().to_owned(),
+                                    theme::font(12.0),
+                                    Color32::WHITE,
+                                );
+                                g.size().x + if st_icon.is_some() { 16.0 } else { 0.0 } + 18.0
+                            };
+                            let fmt_w = if ext.is_empty() {
+                                0.0
+                            } else {
+                                let g = ui.painter().layout_no_wrap(
+                                    ext.to_uppercase(),
+                                    theme::font(12.0),
+                                    Color32::WHITE,
+                                );
+                                g.size().x + 18.0
+                            };
+
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    // 定高 + 交叉轴居中：勾选框、缩略图、三行文字
+                                    // 全部按行中线摆，不会一个贴顶一个居中
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(ui.available_width(), ROW_HEIGHT - 12.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                        check_box(ui, &mut item.checked, p);
+                                        thumbnail(ui, item.thumb.as_ref(), p, 44.0);
+
+                                        let col_w = (ui.available_width() - 4.0).max(96.0);
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(col_w, ROW_HEIGHT - 16.0),
+                                            Layout::top_down(Align::Min),
+                                            |ui| {
+                                            ui.spacing_mut().item_spacing.y = 3.0;
+
+                                            // 第一行：文件名（左对齐、截断）+ 格式徽章 + 状态徽章。
+                            // 宽度都先量好再摆——只靠截断硬挤会把徽章顶出面板。
+                            // 文件名用固定宽度的子布局而不是 add_sized：后者会把
+                            // 内容按容器居中，短文件名就飘到中间去了
+                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                let name_w =
+                                                    (col_w - fmt_w - badge_w - 14.0).max(40.0);
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(name_w, 20.0),
+                                                    Layout::left_to_right(Align::Center),
+                                                    |ui| {
+                                                        // 把这一格的宽度撑满，文件名短也占住整列，
+                                                        // 后面的徽章才会在每一行落在同一个 x 上
+                                                        ui.set_min_width(name_w);
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(name.clone())
+                                                                    .size(13.5)
+                                                                    .color(p.text),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    },
+                                                );
+                                                if !ext.is_empty() {
+                                                    format_badge(ui, &ext, p);
+                                                }
+                                                badge(ui, st_icon, status.label(), st_fg, st_bg);
+                                            });
+
+                                            // 第二行：所在目录，灰色小字
+                                            if !dir.is_empty() {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(dir.clone())
+                                                            .size(12.0)
+                                                            .color(
+                                                                p.text_dim.gamma_multiply(0.8),
+                                                            ),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            }
+
+                                            // 第三行：体积变化 + 迷你条 + 节省率
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                match (status, out_size) {
+                                                    (ItemStatus::Done, Some(o))
+                                                        if o == src_size =>
+                                                    {
+                                                        ui.label(
+                                                            RichText::new(human_size(src_size))
+                                                                .size(12.0)
+                                                                .color(p.text_dim),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new("已是最优")
+                                                                .size(12.0)
+                                                                .color(p.warn),
+                                                        );
+                                                    }
+                                                    (
+                                                        ItemStatus::Done | ItemStatus::Skipped,
+                                                        Some(o),
+                                                    ) => {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{} → {}",
+                                                                human_size(src_size),
+                                                                human_size(o)
+                                                            ))
+                                                            .font(theme::bold_font(12.5))
+                                                            .color(p.text),
+                                                        );
+                                                        // 迷你条：长度就是节省比例，
+                                                        // 一排扫下去比只看百分数直观
+                                                        let (bar, _) = ui.allocate_exact_size(
+                                                            Vec2::new(44.0, 4.0),
+                                                            Sense::hover(),
+                                                        );
+                                                        mini_bar(
+                                                            ui.painter(),
+                                                            bar,
+                                                            ratio,
+                                                            p.good,
+                                                            p.input_bg,
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(ratio_text(ratio))
+                                                                .font(theme::bold_font(12.0))
+                                                                .color(p.good),
+                                                        );
+                                                    }
+                                                    (ItemStatus::Failed, _) => {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{} · {}",
+                                                                human_size(src_size),
+                                                                note
+                                                            ))
+                                                            .size(12.0)
+                                                            .color(p.bad),
+                                                        );
+                                                    }
+                                                    (ItemStatus::Working, _) => {
+                                                        ui.label(
+                                                            RichText::new("处理中…")
+                                                                .size(12.0)
+                                                                .color(p.accent),
+                                                        );
+                                                    }
+                                                    _ => {
+                                                        ui.label(
+                                                            RichText::new(human_size(src_size))
+                                                                .size(12.0)
+                                                                .color(p.text_dim),
+                                                        );
+                                                        if let Some((w, h)) = dims {
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "· {w}×{h}"
+                                                                ))
+                                                                .size(12.0)
+                                                                .color(
+                                                                    p.text_dim.gamma_multiply(0.8),
+                                                                ),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                            },
+                                        );
+                                        },
+                                    );
+                                });
+
+                            // 整行都是「选中这张」的操作：手型；勾选框那边会把它改回箭头。
+                            // 这里不再挂整行 tooltip——提示层盖到行上会和悬停互相抢，
+                            // 鼠标一动就闪
+                            if row_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if row_resp.clicked() {
+                                clicked_row = Some(i);
+                            }
+                        }
+                    });
+
+                if let Some(i) = clicked_row {
+                    self.selected = i;
+                }
+            });
+    }
+
+    fn settings_panel(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
+        let mut s = std::mem::take(&mut self.settings);
+        let running = self.phase == Phase::Running;
+
+        // 面板里不直接改 self，先把动作攒起来，等 settings 放回去再执行
+        let mut picked_preset: Option<(String, Profile)> = None;
+        let mut open_dialog = false;
+        let mut delete_preset: Option<String> = None;
+        let mut reset_defaults = false;
+
+        egui::Panel::right("settings")
+            .resizable(false)
+            .exact_size(308.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    // 纵向滚动条出现后内容会宽出 8px，再留 8px 呼吸，右对齐的
+                    // 下拉框才不会顶到窗口边缘
+                    ui.set_max_width(ui.available_width() - 18.0);
+                    ui.add_space(12.0);
+
+                    // 标题行用定高容器：左边 16 号粗字、右边 32 高的幽灵按钮，
+                    // 直接 horizontal 会按「先加进来的那行」定基线，差一两像素
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 32.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new("压缩设置")
+                                    .font(theme::bold_font(16.0))
+                                    .color(p.text),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ghost_button(ui, "恢复默认", 76.0, p).clicked() {
+                                    reset_defaults = true;
+                                }
+                            });
+                        },
+                    );
+                    ui.add_space(6.0);
+
+                    // ---------- 预设 ----------
+                    let matched = {
+                        let prof = Profile::of(&s);
+                        persist::builtin_presets()
+                            .into_iter()
+                            .chain(self.store.custom.iter().map(|x| persist::Preset {
+                                name: x.name.clone(),
+                                profile: x.profile.clone(),
+                            }))
+                            .find(|x| x.profile == prof)
+                            .map(|x| x.name)
+                    };
+
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 32.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(RichText::new("预设").size(13.0).color(p.text_dim));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ghost_button(ui, "存为预设", 76.0, p)
+                                    .on_hover_text("把当前这套参数存下来，下次一键套用")
+                                    .clicked()
+                                {
+                                    open_dialog = true;
+                                }
+                            });
+                        },
+                    );
+
+                    egui::ComboBox::from_id_salt("preset")
+                        .selected_text(matched.clone().unwrap_or_else(|| String::from("自定义参数")))
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            ui.set_min_width(248.0);
+                            for x in persist::builtin_presets() {
+                                let on = matched.as_deref() == Some(x.name.as_str());
+                                if ui
+                                    .selectable_label(on, x.name.clone())
+                                    .on_hover_text(x.profile.summary())
+                                    .clicked()
+                                {
+                                    picked_preset = Some((x.name.clone(), x.profile.clone()));
+                                    ui.close();
+                                }
+                            }
+                            if !self.store.custom.is_empty() {
+                                ui.separator();
+                                for x in &self.store.custom {
+                                    let on = matched.as_deref() == Some(x.name.as_str());
+                                    if ui
+                                        .selectable_label(on, x.name.clone())
+                                        .on_hover_text(x.profile.summary())
+                                        .clicked()
+                                    {
+                                        picked_preset =
+                                            Some((x.name.clone(), x.profile.clone()));
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        });
+
+                    ui.label(
+                        RichText::new(Profile::of(&s).summary())
+                            .size(13.0)
+                            .color(p.text_dim),
+                    );
+
+                    if let Some(name) = matched.as_ref() {
+                        if self.store.custom.iter().any(|x| &x.name == name) {
+                            let name = name.clone();
+                            if preset(ui, "删除这个预设", false, p).clicked() {
+                                delete_preset = Some(name);
+                            }
+                        }
+                    }
+
+                    // 把「记住参数」和「自动执行」分开这件事明写在界面上
+                    if !self.persist_ok {
+                        ui.label(
+                            RichText::new("批处理模式 · 本次运行的参数不会写入配置")
+                                .size(13.0)
+                                .color(p.warn),
+                        );
+                    } else if self.settings_dirty(&s) {
+                        ui.label(
+                            RichText::new("参数有改动，正在自动保存…")
+                                .size(13.0)
+                                .color(p.text_dim),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("参数会记住，但不会自动开始")
+                                .size(13.0)
+                                .color(p.good.gamma_multiply(0.9)),
+                        );
+                    }
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    // 压缩方式
+                    ui.label(RichText::new("压缩方式").size(13.0).color(p.text_dim));
+                    // 输出格式明确选了 PNG，质量滑块就要按「色数」说话
+                    let png_out = s.format == OutFormat::Png;
+                    if let Some(v) = segmented(
+                        ui,
+                        s.mode,
+                        &[
+                            (CompressMode::KeepDetail, "保持清晰"),
+                            (CompressMode::Smaller, "文件更小"),
+                            (CompressMode::TargetSize, "指定大小"),
+                        ],
+                        p,
+                    ) {
+                        s.mode = v;
+                    }
+
+                    match s.mode {
+                        CompressMode::KeepDetail => {
+                            let hint = if png_out {
+                                "PNG 无损：只做可逆的最优压缩，像素一个都不动"
+                            } else {
+                                "JPEG 质量 90 + 4:4:4，保住文字和彩色边缘"
+                            };
+                            ui.label(RichText::new(hint).size(13.0).color(p.text_dim));
+                        }
+                        CompressMode::Smaller => {
+                            // 质量是 u8（参数表里存的就是 u8），滑块统一吃 u32
+                            let mut q = s.quality as u32;
+                            capsule_slider(
+                                ui,
+                                if png_out { "色数" } else { "质量" },
+                                &mut q,
+                                10..=100,
+                                "",
+                                p,
+                            );
+                            s.quality = q.clamp(10, 100) as u8;
+                            let hint = if png_out {
+                                format!(
+                                    "调色板 {} 色，100 档为无损",
+                                    png::colors_for_quality(s.quality)
+                                )
+                            } else {
+                                String::from("质量 ≥88 时自动切到 4:4:4 色度采样")
+                            };
+                            ui.label(RichText::new(hint).size(13.0).color(p.text_dim));
+                        }
+                        CompressMode::TargetSize => {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("目标").size(13.0).color(p.text_dim));
+                                ui.add(
+                                    egui::DragValue::new(&mut s.target_kb)
+                                        .range(20..=5000)
+                                        .speed(5.0)
+                                        .suffix(" KB"),
+                                );
+                            });
+                            ui.label(
+                                RichText::new("先压进预算（PNG 先量化、其它先调质量），装不下才缩长宽")
+                                    .size(13.0)
+                                    .color(p.text_dim),
+                            );
+                        }
+                    }
+
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("输出格式").size(13.0).color(p.text_dim));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            egui::ComboBox::from_id_salt("fmt")
+                                .selected_text(s.format.label())
+                                .width(140.0)
+                                .show_ui(ui, |ui| {
+                                    for f in OutFormat::ALL {
+                                        ui.selectable_value(&mut s.format, f, f.label());
+                                    }
+                                });
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    // 尺寸
+                    ui.label(RichText::new("尺寸").size(13.0).color(p.text_dim));
+                    switch(ui, "调整尺寸", &mut s.resize_on, p)
+                        .on_hover_text("按像素 / 百分比 / 长边统一缩放，比例不变");
+                    ui.add_enabled_ui(s.resize_on, |ui| {
+                        switch(ui, "不放大", &mut s.no_upscale, p)
+                            .on_hover_text("目标比原图大时整张保持原样，不会只放大某一边");
+                    });
+
+                    if s.resize_on {
+                        if let Some(v) = segmented(
+                            ui,
+                            s.resize_mode,
+                            &[
+                                (ResizeMode::Pixels, "按像素"),
+                                (ResizeMode::Percent, "百分比"),
+                                (ResizeMode::LongEdge, "按长边"),
+                            ],
+                            p,
+                        ) {
+                            s.resize_mode = v;
+                        }
+
+                        match s.resize_mode {
+                            ResizeMode::Pixels => {
+                                if let Some(v) = segmented(
+                                    ui,
+                                    s.px_mode,
+                                    &[
+                                        (PxMode::Contain, "框内适配"),
+                                        (PxMode::Width, "统一宽度"),
+                                        (PxMode::Height, "统一高度"),
+                                        (PxMode::Exact, "精确宽高"),
+                                    ],
+                                    p,
+                                ) {
+                                    s.px_mode = v;
+                                }
+                                ui.label(
+                                    RichText::new(s.px_mode.hint())
+                                        .size(13.0)
+                                        .color(p.text_dim),
+                                );
+
+                                ui.horizontal(|ui| {
+                                    ui.add_enabled_ui(s.px_mode.uses_width(), |ui| {
+                                        ui.label(RichText::new("宽").size(13.0).color(p.text_dim));
+                                        ui.add(
+                                            egui::DragValue::new(&mut s.width)
+                                                .range(16..=20000)
+                                                .speed(4.0)
+                                                .suffix(" px"),
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    if s.px_mode.uses_height() {
+                                        ui.label(RichText::new("高").size(13.0).color(p.text_dim));
+                                        ui.add(
+                                            egui::DragValue::new(&mut s.height)
+                                                .range(16..=20000)
+                                                .speed(4.0)
+                                                .suffix(" px"),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new("高 自动")
+                                                .size(13.0)
+                                                .color(p.text_dim),
+                                        );
+                                    }
+                                });
+
+                                // 常用数值，省得每次拖拉填
+                                ui.horizontal(|ui| {
+                                    for v in [1280u32, 1920, 2560, 3840] {
+                                        let active = match s.px_mode {
+                                            PxMode::Contain => s.width == v && s.height == v,
+                                            PxMode::Height => s.height == v,
+                                            _ => s.width == v,
+                                        };
+                                        if preset(ui, &v.to_string(), active, p).clicked() {
+                                            match s.px_mode {
+                                                PxMode::Contain => {
+                                                    s.width = v;
+                                                    s.height = v;
+                                                }
+                                                PxMode::Height => s.height = v,
+                                                _ => s.width = v,
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                            ResizeMode::Percent => {
+                                capsule_slider(
+                                    ui,
+                                    "缩放比例",
+                                    &mut s.percent,
+                                    5..=200,
+                                    " %",
+                                    p,
+                                );
+                                ui.horizontal(|ui| {
+                                    for v in [25u32, 50, 75] {
+                                        if preset(ui, &format!("{}%", v), s.percent == v, p)
+                                            .clicked()
+                                        {
+                                            s.percent = v;
+                                        }
+                                    }
+                                });
+                            }
+                            ResizeMode::LongEdge => {
+                                ui.add(
+                                    egui::DragValue::new(&mut s.long_edge)
+                                        .range(16..=20000)
+                                        .speed(4.0)
+                                        .suffix(" px")
+                                        .prefix("长边 "),
+                                );
+                                ui.horizontal(|ui| {
+                                    for v in [720u32, 1080, 1440, 2160, 2560] {
+                                        if preset(ui, &v.to_string(), s.long_edge == v, p).clicked()
+                                        {
+                                            s.long_edge = v;
+                                        }
+                                    }
+                                });
+                            }
+                        }
+
+                        switch(ui, "缩小后轻锐化", &mut s.sharpen, p)
+                            .on_hover_text("重采样会让细节发软，缩小时补一点锐度；放大的图不加");
+
+                        // 换算预览：用选中图算，队列其它图按各自比例
+                        match self.items.get(self.selected).and_then(|i| i.dims) {
+                            Some((w, h)) => match target_dims(&s, w, h) {
+                                Some(d) if d.changed_from(w, h) => {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}×{} → {}×{}  ·  像素 {:.0}%",
+                                            w,
+                                            h,
+                                            d.w,
+                                            d.h,
+                                            d.pixel_ratio(w, h)
+                                        ))
+                                        .size(13.0)
+                                        .color(p.text_dim),
+                                    );
+                                }
+                                Some(d) => {
+                                    ui.label(
+                                        RichText::new(format!("{}×{} → 不变", w, h))
+                                            .size(13.0)
+                                            .color(p.text_dim),
+                                    );
+                                    if d.kept_original {
+                                        ui.label(
+                                            RichText::new("原图比目标小，已保持原样")
+                                                .size(13.0)
+                                                .color(p.warn),
+                                        );
+                                    }
+                                }
+                                None => {}
+                            },
+                            None => {
+                                ui.label(
+                                    RichText::new("选中一张图片就能看到换算结果")
+                                        .size(13.0)
+                                        .color(p.text_dim),
+                                );
+                            }
+                        }
+
+                        // 整批统计：批量处理最怕「设了半天其实没生效」
+                        let (scaled, same, kept) = self.resize_stats(&s);
+                        if scaled + same > 0 {
+                            let mut line = format!("队列 {} 张会缩放", scaled);
+                            if same > 0 {
+                                line.push_str(&format!("，{} 张已是目标尺寸", same));
+                            }
+                            ui.label(RichText::new(line).size(13.0).color(p.text_dim));
+                            if kept > 0 {
+                                ui.label(
+                                    RichText::new(format!("{} 张小于目标，将保持原样", kept))
+                                        .size(13.0)
+                                        .color(p.warn),
+                                );
+                            }
+                        }
+                    }
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    // 输出
+                    ui.label(RichText::new("保存位置").size(13.0).color(p.text_dim));
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut s.out_dir)
+                                .hint_text("与原图同目录")
+                                .desired_width(ui.available_width() - 52.0),
+                        );
+                        if ghost_button(ui, "选择", 48.0, p).clicked() {
+                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                s.out_dir = dir.display().to_string();
+                            }
+                        }
+                    });
+                    // 输出目录写不进去时常驻红字提示：Windows 的「受控文件夹访问」
+                    // 会拦未签名程序写用户目录，等压完才报错太晚
+                    {
+                        let probe_dir = {
+                            let d = s.out_dir.trim();
+                            if !d.is_empty() && d != "与原图同目录" {
+                                Some(PathBuf::from(d))
+                            } else {
+                                self.items
+                                    .iter()
+                                    .filter_map(|i| i.path.as_ref())
+                                    .next()
+                                    .and_then(|p| p.parent())
+                                    .map(|d| d.to_path_buf())
+                            }
+                        };
+                        if let Some(dir) = probe_dir {
+                            if !self.out_writable(&dir) {
+                                ui.label(
+                                    RichText::new("这个位置写不进去（受控文件夹访问 / 权限），压缩会失败")
+                                        .size(13.0)
+                                        .color(p.bad),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if preset(ui, "改到程序目录", false, p)
+                                        .on_hover_text("在程序旁边建一个「输出」文件夹，那个位置通常允许写")
+                                        .clicked()
+                                    {
+                                        if let Some(dir) = std::env::current_exe()
+                                            .ok()
+                                            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                                        {
+                                            s.out_dir =
+                                                dir.join("输出").display().to_string();
+                                            self.out_probe = None;
+                                        }
+                                    }
+                                    ui.label(
+                                        RichText::new("或在安全中心允许本程序")
+                                            .size(12.0)
+                                            .color(p.text_dim),
+                                    );
+                                });
+                            }
+                        }
+                    }
+                    ui.add_space(2.0);
+                    if let Some(v) = segmented(ui, s.naming, &Naming::ALL.map(|n| (n, n.label())), p) {
+                        s.naming = v;
+                    }
+
+                    match s.naming {
+                        Naming::Keep => {
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("后缀").size(13.0).color(p.text_dim));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut s.suffix)
+                                        .desired_width(90.0)
+                                        .hint_text("_min"),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "例：{}.jpg",
+                                        clean_suffix(&s.suffix)
+                                    ))
+                                    .size(13.0)
+                                    .color(p.text_dim.gamma_multiply(0.8)),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("重名时").size(13.0).color(p.text_dim));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    egui::ComboBox::from_id_salt("conflict")
+                                        .selected_text(s.conflict.label())
+                                        .width(140.0)
+                                        .show_ui(ui, |ui| {
+                                            for c in Conflict::ALL {
+                                                ui.selectable_value(&mut s.conflict, c, c.label());
+                                            }
+                                        });
+                                });
+                            });
+                        }
+                        Naming::FolderSeq => {
+                            let folder = self
+                                .items
+                                .get(self.selected)
+                                .and_then(|i| i.path.as_ref())
+                                .and_then(|x| x.parent())
+                                .and_then(|x| x.file_name())
+                                .map(|x| x.to_string_lossy().to_string())
+                                .unwrap_or_else(|| String::from("文件夹名"));
+                            // 文件夹名可能很长，示例里截一下，否则会把面板撑破
+                            let shown: String = folder.chars().take(14).collect();
+                            let shown = if folder.chars().count() > 14 {
+                                format!("{shown}…")
+                            } else {
+                                shown
+                            };
+                            ui.label(
+                                RichText::new(format!("例：{shown}-001.jpg，依次编号"))
+                                    .size(13.0)
+                                    .color(p.text_dim),
+                            );
+                        }
+                    }
+
+                    // 覆盖原图是唯一不可撤销的选项，给它一块醒目的警示
+                    if s.conflict == Conflict::Overwrite {
+                        ui.add_space(6.0);
+                        egui::Frame::new()
+                            .fill(p.bad.gamma_multiply(0.14))
+                            .corner_radius(7)
+                            .inner_margin(egui::Margin::symmetric(9, 7))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("正在覆盖原图")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(p.bad),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "源文件会被直接改写，没有撤销。这项不会被记住，下次打开自动回到「加后缀另存」。",
+                                    )
+                                    .size(13.0)
+                                    .color(p.text_dim),
+                                );
+                            });
+                    }
+
+                    ui.add_space(8.0);
+                    egui::CollapsingHeader::new(RichText::new("高级").size(13.0))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.add_enabled_ui(!running, |ui| {
+                                switch(ui, "保留 EXIF", &mut s.keep_exif, p).on_hover_text(
+                                    "相机、镜头、时间、GPS 原样带走，方向和宽高按新尺寸改。\n\
+                                     注意：GPS 位置也会保留，对外发图前想清楚。",
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.add_enabled_ui(!running, |ui| {
+                                capsule_slider(ui, "并发数", &mut s.concurrency, 1..=16, "", p);
+                            });
+                        });
+
+                    ui.add_space(16.0);
+                });
+            });
+
+        self.settings = s;
+
+        // ---- 面板里的动作在这里统一落地 ----
+        if let Some((name, profile)) = picked_preset {
+            profile.apply_to(&mut self.settings);
+            self.toast = format!("已套用预设「{name}」");
+            self.dirty_at = Some(Instant::now());
+        }
+        if open_dialog {
+            self.save_dialog = Some(String::new());
+            self.dialog_focus = true;
+        }
+        if let Some(name) = delete_preset {
+            self.delete_preset(&name);
+        }
+        if reset_defaults {
+            // 只重置压缩参数，保存位置和并发是这台机器的环境，留着
+            let dir = self.settings.out_dir.clone();
+            let conc = self.settings.concurrency;
+            let mut d = Settings::default();
+            d.out_dir = dir;
+            d.concurrency = conc;
+            self.settings = d;
+            self.toast = String::from("已恢复默认参数（保存位置保持不变）");
+            self.dirty_at = Some(Instant::now());
+        }
+    }
+
+    /// 设置页里的「界面字体」选择器。
+    ///
+    /// 列表是扫描出来的系统字体族名（`fontlist`），第一项是「跟随系统」。
+    /// 系统字体动辄两三百个，弹层里带一个搜索框 + 滚动区。
+    fn font_picker(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let current = if self.font.is_empty() {
+            String::from("跟随系统（Segoe UI + 微软雅黑）")
+        } else {
+            self.font.clone()
+        };
+        let width = ui.available_width();
+        egui::ComboBox::from_id_salt("ui-font")
+            .selected_text(RichText::new(current).size(13.0))
+            .width(width)
+            .show_ui(ui, |ui| {
+                ui.set_min_width(width.min(280.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.font_filter)
+                        .hint_text("搜索字体…")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(4.0);
+                ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    if ui
+                        .selectable_label(self.font.is_empty(), "跟随系统（Segoe UI + 微软雅黑）")
+                        .clicked()
+                    {
+                        self.font.clear();
+                    }
+                    ui.separator();
+                    let filter = self.font_filter.trim().to_lowercase();
+                    for fam in fontlist::family_names(fontlist::system()) {
+                        if !filter.is_empty() && !fam.to_lowercase().contains(&filter) {
+                            continue;
+                        }
+                        if ui
+                            .selectable_label(self.font == fam, fam.as_str())
+                            .clicked()
+                        {
+                            self.font = fam.clone();
+                        }
+                    }
+                });
+            });
+        ui.label(
+            RichText::new("列表来自系统已安装字体；所选字体缺汉字时回退到微软雅黑")
+                .size(12.0)
+                .color(p.text_dim),
+        );
+    }
+
+    /// 独立的设置页。
+    ///
+    /// 外观、维护这类「一年改两次」的东西不该占主界面的宽度——主界面那点空间
+    /// 全给参数更有用。所以收进一个居中窗口：点标题栏齿轮打开，Esc / 关闭按钮退出。
+    fn settings_page(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            self.reset_armed = false;
+            return;
+        }
+        let p = self.palette();
+        let mut close = false;
+
+        // 高度跟着可用空间走：小窗口里别把「恢复初始设置」顶到框外
+        // 高度跟着内容走：内容多高对话框多高，超出可用高度才滚动。
+        // 正文高度是上一帧量出来的（这一帧要先知道高度才能排版），
+        // 打开设置页时给个接近的初值，避免第一次弹出来明显跳一下。
+        let avail = ctx.content_rect().height() - 96.0;
+        let h = (self.settings_h + 46.0).clamp(420.0, avail.max(420.0)).min(760.0);
+        let w = 520.0;
+        let full = Rect::from_center_size(ctx.content_rect().center(), Vec2::new(w, h));
+
+        // 不用 `egui::Window`：它是 auto-size 的（内容多高窗口多高），
+        // 而 `anchor` 又按 `fixed_size` 算位置——两者对不上，窗口就贴着顶边下不来。
+        // 这里拿一个固定矩形自己画：背景、标题条、滚动区都在已知尺寸里排。
+        egui::Area::new(egui::Id::unique("settings-page"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(full.min)
+            .show(ctx, |ui| {
+                // 一点投影：不然对话框和底下的面板贴在一起，分不清层次
+                ui.painter().add(egui::epaint::Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(36),
+                }
+                .as_shape(full, 12.0));
+                ui.painter().rect_filled(full, 12.0, p.panel);
+                ui.painter().rect_stroke(
+                    full,
+                    12.0,
+                    Stroke::new(1.0, p.stroke),
+                    egui::StrokeKind::Inside,
+                );
+
+                // ---- 标题条 ----
+                let head = Rect::from_min_size(full.min, Vec2::new(w, 46.0));
+                dialog_header(ui, head, "设置", p, &mut close);
+                // 标题条底部一条细线，和内容分开
+                ui.painter()
+                    .hline(head.x_range(), head.bottom(), Stroke::new(1.0, p.stroke));
+
+                // ---- 正文（定高，滚动区吃掉剩下的）----
+                let body = Rect::from_min_max(Pos2::new(full.left(), head.bottom()), full.max);
+                let out = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                        ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                egui::Frame::new()
+                                    .inner_margin(egui::Margin::symmetric(20, 14))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        self.settings_body(ui, p, &mut close);
+                                    });
+                            })
+                    })
+                    .inner;
+                // 正文的自然高度留到下一帧用（含上下 14 的内边距）
+                self.settings_h = out.content_size.y;
+            });
+
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.settings_open = false;
+            self.reset_armed = false;
+        }
+    }
+
+    /// 设置页正文（分成几个区块，区块之间用分隔线）
+    fn settings_body(&mut self, ui: &mut egui::Ui, p: Palette, close: &mut bool) {
+        // ---------- 外观 ----------
+        section_label(ui, "外观", p);
+        ui.add_space(8.0);
+        let theme_opts = [
+            (ThemeMode::System, "跟随系统"),
+            (ThemeMode::Light, "浅色"),
+            (ThemeMode::Dark, "深色"),
+        ];
+        if let Some(t) = segmented(ui, self.theme, &theme_opts, p) {
+            self.theme = t;
+        }
+
+        ui.add_space(10.0);
+        ui.label(RichText::new("强调色").size(13.0).color(p.text_dim));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if preset(ui, "跟随系统", self.accent == Accent::System, p)
+                .on_hover_text("用「设置 → 个性化 → 颜色」里选的那个色")
+                .clicked()
+            {
+                self.accent = Accent::System;
+            }
+            for c in theme::ACCENT_SWATCHES {
+                let val = rgb_u32(c);
+                if swatch(ui, c, self.accent == Accent::Rgb(val), p).clicked() {
+                    self.accent = Accent::Rgb(val);
+                }
+            }
+            // 自定义色：彩虹圆圈 + 自绘取色面板（egui 自带的那个是「u8 📋 R G B」
+            // 开发者面板，图标还会因为缺字形显示成方块）
+            let mut cur = self.accent_color().unwrap_or(if self.dark {
+                theme::DEFAULT_ACCENT_DARK
+            } else {
+                theme::DEFAULT_ACCENT_LIGHT
+            });
+            if accent_picker(ui, &mut cur, &mut self.picker_open, &mut self.hex_buf, p) {
+                self.accent = Accent::Rgb(rgb_u32(cur));
+                self.dirty_at = Some(Instant::now());
+            }
+        });
+
+        ui.add_space(10.0);
+        ui.label(RichText::new("界面字体").size(13.0).color(p.text_dim));
+        ui.add_space(6.0);
+        self.font_picker(ui, p);
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(8.0);
+
+        // ---------- 处理 ----------
+        section_label(ui, "处理", p);
+        ui.add_space(8.0);
+        capsule_slider(ui, "并发数", &mut self.settings.concurrency, 1..=16, "", p)
+            .on_hover_text("默认 4。图大时可以拉到 8–12；再高只会抢同一块磁盘 IO");
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(8.0);
+
+        // ---------- 更多（还没做的先占位）----------
+        section_label(ui, "更多", p);
+        ui.add_space(8.0);
+        ui.add_enabled_ui(false, |ui| {
+            row_note(ui, "界面语言", "简体中文（多语言即将支持）", p);
+            row_note(ui, "资源管理器右键菜单", "即将支持「用 PicPress 压缩」", p);
+        });
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(8.0);
+
+        // ---------- 维护 ----------
+        section_label(ui, "维护", p);
+        ui.add_space(8.0);
+        let path = persist::config_path();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("配置文件").size(13.0).color(p.text_dim))
+                .on_hover_text(path.display().to_string());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ghost_button(ui, "打开目录", 92.0, p).clicked() {
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                        open_in_explorer(dir);
+                    }
+                }
+            });
+        });
+        ui.label(
+            RichText::new("当前参数与外观都记在这里")
+                .size(12.0)
+                .color(p.text_dim.gamma_multiply(0.75)),
+        );
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let label = if self.reset_armed {
+                "确认恢复"
+            } else {
+                "恢复初始设置"
+            };
+            let clicked = if self.reset_armed {
+                primary_button(ui, label, 118.0, p, true).clicked()
+            } else {
+                ghost_button(ui, label, 118.0, p).clicked()
+            };
+            if clicked {
+                if self.reset_armed {
+                    self.reset_everything();
+                    self.reset_armed = false;
+                    *close = true;
+                } else {
+                    self.reset_armed = true;
+                }
+            }
+            ui.label(
+                RichText::new("参数与外观回到出厂，自定义预设保留")
+                    .size(12.0)
+                    .color(p.text_dim),
+            );
+        });
+    }
+
+    /// 恢复初始设置：参数 + 外观，预设和输出目录里的文件不动
+    fn reset_everything(&mut self) {
+        self.settings = Settings::default();
+        self.theme = ThemeMode::System;
+        self.accent = Accent::System;
+        self.font.clear();
+        self.sys_accent_at = None;
+        self.dirty_at = Some(Instant::now());
+        self.flush_settings();
+        self.toast = String::from("已恢复初始设置");
+    }
+
+    /// 命名新预设的小窗
+    fn preset_dialog(&mut self, ctx: &egui::Context) {
+        let p = self.palette();
+        let Some(mut buf) = self.save_dialog.take() else {
+            return;
+        };
+
+        let custom_names: Vec<String> = self.store.custom.iter().map(|x| x.name.clone()).collect();
+        let builtin_names: Vec<String> =
+            persist::builtin_presets().into_iter().map(|x| x.name).collect();
+
+        let mut save = false;
+        let mut cancel = false;
+
+        // 和设置页、关于窗同一套外壳：圆角 12 + 投影 + 主题色 50% 的标题条
+        let (w, h) = (392.0, 236.0);
+        let full = Rect::from_center_size(ctx.content_rect().center(), Vec2::new(w, h));
+        egui::Area::new(egui::Id::unique("preset-dialog"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(full.min)
+            .show(ctx, |ui| {
+                ui.painter().add(
+                    egui::epaint::Shadow {
+                        offset: [0, 8],
+                        blur: 24,
+                        spread: 0,
+                        color: Color32::from_black_alpha(40),
+                    }
+                    .as_shape(full, 12.0),
+                );
+                ui.painter().rect_filled(full, 12.0, p.panel);
+                ui.painter().rect_stroke(
+                    full,
+                    12.0,
+                    Stroke::new(1.0, p.stroke),
+                    StrokeKind::Inside,
+                );
+
+                let head = Rect::from_min_size(full.min, Vec2::new(w, 44.0));
+                dialog_header(ui, head, "保存为预设", p, &mut cancel);
+
+                let body = Rect::from_min_max(Pos2::new(full.left(), head.bottom()), full.max);
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(body.shrink2(Vec2::new(20.0, 16.0))),
+                    |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("把当前这套参数存下来，以后一键套用。")
+                                .size(13.0)
+                                .color(p.text_dim),
+                        );
+                        ui.add_space(10.0);
+
+                        let te = ui.add(
+                            egui::TextEdit::singleline(&mut buf)
+                                .hint_text("例如：公众号配图")
+                                .desired_width(f32::INFINITY),
+                        );
+                        if self.dialog_focus {
+                            te.request_focus();
+                            self.dialog_focus = false;
+                        }
+                        if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            save = true;
+                        }
+
+                        let name = buf.trim().to_string();
+                        let conflict_with_builtin = builtin_names.iter().any(|n| n == &name);
+                        let overrides = custom_names.iter().any(|n| n == &name);
+                        let valid = !name.is_empty() && !conflict_with_builtin;
+
+                        ui.add_space(8.0);
+                        let hint = if name.is_empty() {
+                            (String::from("名字不能为空"), p.text_dim)
+                        } else if conflict_with_builtin {
+                            (String::from("和内嵌预设同名了，换一个"), p.bad)
+                        } else if overrides {
+                            (String::from("已有同名预设，保存会覆盖它"), p.warn)
+                        } else {
+                            (format!("将保存为「{}」", name), p.text_dim)
+                        };
+                        ui.label(RichText::new(hint.0).size(12.0).color(hint.1));
+
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if primary_button(ui, "保存", 92.0, p, valid).clicked() && valid {
+                                save = true;
+                            }
+                            if ghost_button(ui, "取消", 72.0, p).clicked() {
+                                cancel = true;
+                            }
+                        });
+                    },
+                );
+            });
+
+        if save {
+            let name = buf.trim().to_string();
+            let blocked = name.is_empty()
+                || persist::builtin_presets()
+                    .into_iter()
+                    .any(|x| x.name == name);
+            if blocked {
+                // 校验没过就把窗口留着，别把用户刚敲的字丢了
+                self.save_dialog = Some(buf);
+            } else {
+                self.save_preset(name);
+            }
+        } else if !cancel {
+            self.save_dialog = Some(buf);
+        }
+    }
+
+    fn preview_panel(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette();
+        egui::CentralPanel::no_frame()
+            .frame(
+                egui::Frame::new()
+                    .fill(p.bg)
+                    .inner_margin(egui::Margin::symmetric(16, 12)),
+            )
+            .show(ui, |ui| {
+                // 顶部信息条
+                ui.horizontal(|ui| {
+                    let (name, dims, fmt) = match self.items.get(self.selected) {
+                        Some(item) => (
+                            item.name.clone(),
+                            item.dims,
+                            item.path
+                                .as_ref()
+                                .and_then(|p| p.extension())
+                                .map(|e| e.to_string_lossy().to_uppercase())
+                                .unwrap_or_else(|| String::from("—")),
+                        ),
+                        None => (String::from("未选择图片"), None, String::from("—")),
+                    };
+
+                    ui.label(RichText::new(name).font(theme::bold_font(15.0)).color(p.text));
+                    if let Some((w, h)) = dims {
+                        chip(ui, &format!("{}×{}", w, h), p.text_dim, p.input_bg);
+                    }
+                    if fmt != "—" {
+                        format_badge(ui, &fmt, p);
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        chip(
+                            ui,
+                            &format!("分割 {:.0}%", self.split * 100.0),
+                            p.text_dim,
+                            p.input_bg,
+                        );
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                let avail_h = (ui.available_height() - 40.0).max(120.0);
+                let tex = self.preview_tex.clone();
+                let out = self.out_tex.clone();
+                let dims = self.preview_dims;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), avail_h),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        compare_view(ui, tex.as_ref(), out.as_ref(), dims, &mut self.split, p);
+                    },
+                );
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let (src, out_size, note, ms, q, quality, colors, is_png) =
+                        match self.items.get(self.selected) {
+                            Some(item) => (
+                                item.src_size,
+                                item.out_size,
+                                item.note.clone(),
+                                item.ms,
+                                item.status,
+                                item.quality,
+                                item.colors,
+                                item.out_path
+                                    .as_ref()
+                                    .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))),
+                            ),
+                            None => (0, None, None, None, ItemStatus::Pending, None, None, false),
+                        };
+                    ui.label(
+                        RichText::new(format!("原始 {}", human_size(src)))
+                            .size(13.0)
+                            .color(p.text_dim),
+                    );
+                    match out_size {
+                        Some(o) => {
+                            ui.label(RichText::new("·").size(13.0).color(p.text_dim));
+                            ui.label(
+                                RichText::new(format!("结果 {}", human_size(o)))
+                                    .size(13.0)
+                                    .color(p.good),
+                            );
+                            let ratio = 1.0 - o as f32 / src.max(1) as f32;
+                            let (fg, bg, label) = if o == src {
+                                (p.warn, p.warn.gamma_multiply(0.16), String::from("原样保留"))
+                            } else if ratio >= 0.0 {
+                                (p.good, p.good.gamma_multiply(0.16), ratio_text(ratio))
+                            } else {
+                                (p.warn, p.warn.gamma_multiply(0.16), ratio_text(ratio))
+                            };
+                            chip(ui, &label, fg, bg);
+                            if let Some(ms) = ms {
+                                ui.label(
+                                    RichText::new(format!("{} ms", ms))
+                                        .size(12.0)
+                                        .color(p.text_dim),
+                                );
+                            }
+                            match (colors, quality) {
+                                // 量化档报色数：截图请求 192 色最后可能只用 40 色，显示真实的那个
+                                (Some(n), _) => ui.label(
+                                    RichText::new(format!("{n} 色"))
+                                        .size(12.0)
+                                        .color(p.text_dim),
+                                ),
+                                (None, Some(100)) if is_png => ui.label(
+                                    RichText::new("无损").size(12.0).color(p.text_dim),
+                                ),
+                                (None, Some(q)) => ui.label(
+                                    RichText::new(format!("质量 {q}"))
+                                        .size(12.0)
+                                        .color(p.text_dim),
+                                ),
+                                (None, None) => ui.label(RichText::new("").size(12.0)),
+                            };
+                        }
+                        None => {
+                            let text = if q == ItemStatus::Working {
+                                "· 处理中…"
+                            } else {
+                                "· 尚未处理"
+                            };
+                            ui.label(RichText::new(text).size(13.0).color(p.text_dim));
+                        }
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let hint = match note {
+                            Some(n) => n,
+                            None => String::from("拖动中间分割线对比压缩前后"),
+                        };
+                        ui.label(
+                            RichText::new(hint)
+                                .size(13.0)
+                                .color(p.text_dim.gamma_multiply(0.85)),
+                        );
+                    });
+                });
+            });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+
+        // 关窗前把没落盘的改动写掉（防抖期间直接关窗也不会丢）
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.flush_settings();
+            self.save_session();
+        }
+
+        // 拖放导入
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            self.add_files(&ctx, dropped);
+        }
+
+        if !self.pending_args.is_empty() {
+            let paths = std::mem::take(&mut self.pending_args);
+            // 换一批图就等于换一代：旧任务回来时索引对不上，靠 epoch 丢掉
+            self.items.clear();
+            self.epoch += 1;
+            self.thumbs.clear();
+            self.add_files(&ctx, paths);
+        }
+
+        if self.auto_start && self.phase == Phase::Idle && self.checked_count() > 0 {
+            self.auto_start = false;
+            self.start(&ctx);
+        }
+
+        self.poll_pool(&ctx);
+        self.poll_thumbs(&ctx);
+        self.poll_preview(&ctx);
+        self.sync_preview(&ctx);
+        self.autosave_tick();
+        self.sync_theme(&ctx);
+
+        // 窗口钩子第一次可能没装上（窗口还没建好），这里补一次
+        if !self.win_hooked {
+            #[cfg(target_os = "windows")]
+            {
+                self.win_hooked = win::attach("PicPress");
+            }
+        }
+
+        self.titlebar(ui);
+        self.status_bar(ui);
+        self.queue_panel(ui);
+        self.settings_panel(ui);
+        self.preview_panel(ui);
+        self.preset_dialog(&ctx);
+        self.settings_page(&ctx);
+        self.about_window(&ctx);
+        self.toast_overlay(&ctx);
+
+        if self.phase == Phase::Running {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        } else if self.dirty_at.is_some() {
+            // 等防抖到点，别让界面睡过去导致这次改动永远不落盘
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_settings();
+        self.save_session();
+    }
+}
+
+// ---------------- 辅助函数 ----------------
+
+fn pref_of(mode: ThemeMode) -> egui::ThemePreference {
+    match mode {
+        ThemeMode::System => egui::ThemePreference::System,
+        ThemeMode::Light => egui::ThemePreference::Light,
+        ThemeMode::Dark => egui::ThemePreference::Dark,
+    }
+}
+
+fn rgb_of(v: u32) -> Color32 {
+    Color32::from_rgb(((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8)
+}
+
+fn rgb_u32(c: Color32) -> u32 {
+    ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | (c.b() as u32)
+}
+
+fn system_accent() -> Option<Color32> {
+    #[cfg(target_os = "windows")]
+    {
+        win::system_accent().map(|[r, g, b]| Color32::from_rgb(r, g, b))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// 节省比例转文案：正数表示变小（-40%），负数表示反而变大（+5%）
+fn ratio_text(ratio: f32) -> String {
+    let pct = ratio * 100.0;
+    if pct >= 0.0 {
+        format!("-{:.0}%", pct)
+    } else {
+        format!("+{:.0}%", -pct)
+    }
+}
+
+fn is_supported(path: &Path) -> bool {    matches!(
+        path.extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+            .as_str(),
+        "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "ico"
+    )
+}
+
+fn collect_images(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    if depth > 4 || out.len() >= 500 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_images(&path, out, depth + 1);
+        } else if is_supported(&path) {
+            out.push(path);
+        }
+        if out.len() >= 500 {
+            return;
+        }
+    }
+}
+
+/// 设置页里的分组标题：左边标题，右边一条淡线把区块分开
+fn section_label(ui: &mut egui::Ui, text: &str, p: Palette) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme::bold_font(13.0), p.text);
+    let x0 = rect.left() + galley.size().x + 10.0;
+    ui.painter().galley(
+        Pos2::new(rect.left(), rect.center().y - galley.size().y / 2.0),
+        galley,
+        p.text,
+    );
+    if rect.right() - x0 > 12.0 {
+        ui.painter()
+            .hline(x0..=rect.right(), rect.center().y, Stroke::new(1.0, p.stroke));
+    }
+}
+
+/// 设置页里的「标签 …… 说明」一行：标签左、灰字右
+fn row_note(ui: &mut egui::Ui, label: &str, note: &str, p: Palette) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(13.0));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(note).size(13.0).color(p.text_dim));
+        });
+    });
+}
+
+/// 在资源管理器里打开一个目录
+fn open_in_explorer(dir: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = dir;
+    }
+}
+
+/// 状态栏里的竖分隔线
+fn vsep(ui: &mut egui::Ui, p: Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 28.0), Sense::hover());
+    ui.painter()
+        .vline(rect.center().x, rect.y_range(), Stroke::new(1.0, p.stroke));
+}
+
+/// 目录能不能写：拿探针文件真试一次（目录本身不能用写句柄打开）
+fn probe_dir_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".picpress-probe-{}", std::process::id()));
+    match std::fs::write(&probe, b"") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// 清掉上次被打断留下的临时文件（`.pictmp`）。
+///
+/// `write_atomic` 先写临时文件再改名，进程被杀就会留下它。
+/// 这里只在开压前清一遍——那时本程序没有正在跑的写任务，不会误删。
+fn clean_temp_files(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("pictmp"))
+            .unwrap_or(false)
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// 弹窗标题条：主题色 50% 透明度铺底，标题文字按底色亮度自动选黑或白。
+///
+/// 不透明的灰条在深浅两套主题里都像「贴上去的」，半透明主题色反而能和面板底色
+/// 咬合；文字颜色交给亮度算，用户换了强调色也不会出现黑字压深底。
+fn dialog_header(ui: &egui::Ui, rect: Rect, title: &str, p: Palette, close: &mut bool) {
+    let bg = blend(p.panel, p.accent, 0.5);
+    let luma = 0.2126 * bg.r() as f32 + 0.7152 * bg.g() as f32 + 0.0722 * bg.b() as f32;
+    let light = luma > 150.0;
+    let fg = if light {
+        Color32::from_rgb(0x14, 0x16, 0x1B)
+    } else {
+        Color32::WHITE
+    };
+
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius {
+            nw: 12,
+            ne: 12,
+            sw: 0,
+            se: 0,
+        },
+        bg,
+    );
+
+    let g = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), theme::bold_font(15.0), fg);
+    ui.painter().galley(
+        theme::snap(
+            ui.ctx(),
+            Pos2::new(rect.left() + 18.0, rect.center().y - g.size().y / 2.0),
+        ),
+        g,
+        fg,
+    );
+
+    // 关闭按钮：和标题同色，悬停浮一层「反色」淡底（浅底压黑、深底提亮）
+    let btn = Rect::from_center_size(
+        Pos2::new(rect.right() - 24.0, rect.center().y),
+        Vec2::splat(28.0),
+    );
+    let resp = ui.interact(btn, ui.scope_id().with("dlg-close"), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            btn,
+            7.0,
+            if light {
+                Color32::from_black_alpha(0x16)
+            } else {
+                Color32::from_white_alpha(0x26)
+            },
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let c = btn.center();
+    let s = 4.5;
+    let st = Stroke::new(1.4, fg);
+    for (a, b) in [
+        (Pos2::new(c.x - s, c.y - s), Pos2::new(c.x + s, c.y + s)),
+        (Pos2::new(c.x + s, c.y - s), Pos2::new(c.x - s, c.y + s)),
+    ] {
+        ui.painter().line_segment([a, b], st);
+    }
+    if resp.clicked() {
+        *close = true;
+    }
+}
+
+/// 标题栏右侧的「本地处理 · 图片不上传」状态灯：一个绿点 + 一句话，整体做成胶囊。
+///
+/// 这类隐私承诺放在标题栏而不是设置页：用户第一眼要确认的是
+/// 「图不会离开这台机器」，藏进设置里等于没说。
+/// 文字用产品标语（本地批量压缩 · 不联网）——标语和承诺是同一句，不用写两遍。
+fn privacy_lamp(ui: &egui::Ui, right: f32, cy: f32, p: Palette) -> Rect {
+    let g = ui.painter().layout_no_wrap(
+        String::from("本地批量压缩 · 不联网"),
+        theme::font(12.0),
+        p.text_dim,
+    );
+    let w = g.size().x + 30.0;
+    let rect = Rect::from_min_size(Pos2::new(right - w, cy - 11.0), Vec2::new(w, 22.0));
+    ui.painter()
+        .rect_filled(rect, 11.0, p.good.gamma_multiply(0.10));
+    ui.painter().rect_stroke(
+        rect,
+        11.0,
+        Stroke::new(1.0, p.good.gamma_multiply(0.22)),
+        StrokeKind::Inside,
+    );
+    // 状态灯：实心点 + 一圈淡光晕，和「已连接」那种指示灯一个意思
+    let dot = Pos2::new(rect.left() + 11.0, rect.center().y);
+    ui.painter()
+        .circle_filled(dot, 4.5, p.good.gamma_multiply(0.18));
+    ui.painter().circle_filled(dot, 2.5, p.good);
+    ui.painter().galley(
+        theme::snap(
+            ui.ctx(),
+            Pos2::new(dot.x + 5.5, rect.center().y - g.size().y / 2.0),
+        ),
+        g,
+        p.text_dim,
+    );
+    rect
+}

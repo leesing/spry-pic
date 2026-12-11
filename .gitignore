@@ -1,0 +1,22 @@
+# 构建产物
+/target
+*.pdb
+*.exe
+*.msi
+*.res
+
+# 本地开发/调试产物
+*.pictmp
+/notes
+/bench
+
+# 程序运行时可能写在 exe 旁边的文件（候选配置位置会落到这里）
+/settings.ini
+/session.txt
+/fonts
+/输出
+
+# 系统杂项
+Thumbs.db
+desktop.ini
+.DS_Store

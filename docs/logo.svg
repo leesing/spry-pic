@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- PicPress 标志。
+     底色用 currentColor：放到深色/浅色背景里会自动取上下文的文字色，
+     软件里则直接传当前的强调色，换主题色标志跟着变。
+     图形在 64×64 网格上设计，widgets.rs 的 logo() 是同一份几何的手绘版。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="PicPress">
+  <title>PicPress</title>
+  <rect width="64" height="64" rx="15" fill="currentColor"/>
+
+  <!-- 压缩：上下两条向内压的箭头 -->
+  <g fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M25 8.5 L32 16.5 L39 8.5"/>
+    <path d="M25 55.5 L32 47.5 L39 55.5"/>
+    <rect x="15.6" y="22.6" width="32.8" height="18.8" rx="3.7" stroke-width="3.2"/>
+  </g>
+
+  <!-- 图片内容：山与太阳 -->
+  <g fill="#fff">
+    <path d="M19.5 40 L28.5 30.5 L36 40 Z"/>
+    <path d="M33.5 40 L40 34.5 L45.5 40 Z"/>
+    <circle cx="41" cy="27" r="2.3"/>
+  </g>
+</svg>
