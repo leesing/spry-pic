@@ -1,0 +1,30 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 编译（release）
+        run: cargo build --release
+
+      - name: 测试
+        run: cargo test --release
+
+      - name: 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: PicPress-windows-x64
+          path: target/release/picpress.exe
+          if-no-files-found: error

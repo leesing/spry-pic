@@ -1,7 +1,7 @@
 # PicPress · 本地批量图片压缩
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-3b82f6.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-lightgrey.svg)](#系统要求)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-lightgrey.svg)](#下载安装)
 [![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org/)
 [![No telemetry](https://img.shields.io/badge/%E4%B8%8D%E8%81%94%E7%BD%91-%E4%B8%8D%E4%B8%8A%E4%BC%A0-22c55e.svg)](#隐私)
 
@@ -27,6 +27,12 @@ Windows 上的批量图片压缩工具：**Rust + egui/eframe**，纯原生 GPU 
   可换成任意系统字体）、DirectWrite 字形栅格化（可关）
 - **中断恢复**：队列写进 `session.txt`，进程被杀或关机后重开，队列与已完成结果都还在
 - **写入自检**：输出目录不可写（只读 / 受控文件夹访问）时会提前拦下并给一键「改到程序目录」
+
+### 设置页
+
+外观、字体、并发、维护都在这里；弹窗标题条用主题色的半透明底，标题文字按底色亮度自动黑白。
+
+![设置页](docs/screenshot-settings.png)
 
 ## 下载安装
 
