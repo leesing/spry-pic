@@ -828,7 +828,7 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
 
 /// 目录能不能写：真拿一个探针文件试，别猜
 fn dir_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".picpress-probe-{}", std::process::id()));
+    let probe = dir.join(format!(".sprypic-probe-{}", std::process::id()));
     match fs::write(&probe, b"") {
         Ok(()) => {
             let _ = fs::remove_file(&probe);
@@ -1034,7 +1034,7 @@ impl Pool {
             let ctx = ctx.clone();
 
             std::thread::Builder::new()
-                .name(String::from("picpress-encode"))
+                .name(String::from("sprypic-encode"))
                 .spawn(move || loop {
                     if cancel.load(Ordering::Relaxed) {
                         break;
@@ -1091,7 +1091,7 @@ mod tests {
     use crate::model::{PxMode, ResizeMode};
 
     fn scratch_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join("picpress_selftest");
+        let dir = std::env::temp_dir().join("sprypic_selftest");
         fs::create_dir_all(&dir).unwrap();
         dir
     }

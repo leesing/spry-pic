@@ -1,4 +1,6 @@
-# PicPress · 本地批量图片压缩
+# SpryPic · 轻捷
+
+> 本地批量图片压缩工具 · 轻快不臃肿
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-3b82f6.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-lightgrey.svg)](#下载安装)
@@ -38,8 +40,8 @@ Windows 上的批量图片压缩工具：**Rust + egui/eframe**，纯原生 GPU 
 
 | 方式 | 文件 | 说明 |
 |---|---|---|
-| 安装包 | `PicPress-Setup-x.y.z.exe` | Inno Setup 打包，装到 `Program Files\PicPress`（也支持免管理员装到用户目录），带开始菜单和可选桌面快捷方式，可正常卸载升级 |
-| 绿色版 | `PicPress.exe` | 单文件，拷到哪儿都能跑，配置写在 exe 旁边（写不进去会依次尝试其它可写位置） |
+| 安装包 | `SpryPic-Setup-x.y.z.exe` | Inno Setup 打包，装到 `Program Files\SpryPic`（也支持免管理员装到用户目录），带开始菜单和可选桌面快捷方式，可正常卸载升级 |
+| 绿色版 | `SpryPic.exe` | 单文件，拷到哪儿都能跑，配置写在 exe 旁边（写不进去会依次尝试其它可写位置） |
 
 **系统要求**：Windows 10 / 11（x64）。不需要 .NET、不需要 WebView2、不需要额外运行库。
 
@@ -52,11 +54,11 @@ Windows 上的批量图片压缩工具：**Rust + egui/eframe**，纯原生 GPU 
 命令行（批量/脚本用）：
 
 ```bash
-PicPress.exe 图片路径...                        # 导入并停在待处理
-PicPress.exe --auto 图片路径...                  # 导入后立即开始压缩
-PicPress.exe --resize-width 1200 --auto ...     # 统一宽度 1200
-PicPress.exe --resize-long-edge 1920 ...        # 长边 1920
-PicPress.exe --out D:/导出 --auto ...            # 指定输出目录
+SpryPic.exe 图片路径...                        # 导入并停在待处理
+SpryPic.exe --auto 图片路径...                  # 导入后立即开始压缩
+SpryPic.exe --resize-width 1200 --auto ...     # 统一宽度 1200
+SpryPic.exe --resize-long-edge 1920 ...        # 长边 1920
+SpryPic.exe --out D:/导出 --auto ...            # 指定输出目录
 ```
 
 带 `--auto` 或任一 `--` 参数启动时**不写配置**，批处理不会改掉你界面里记住的参数。
@@ -196,7 +198,7 @@ PNG 本来是无损格式，「压缩」的空间只有两条：把 deflate 压�
 
 ## 设置记忆与预设
 
-配置存在 `%APPDATA%\PicPress\settings.ini`，纯文本 `key=value`，可以直接用记事本改，删掉即恢复出厂。
+配置存在 `%APPDATA%\SpryPic\settings.ini`，纯文本 `key=value`，可以直接用记事本改，删掉即恢复出厂。
 
 外观两项也在同一个文件里：
 

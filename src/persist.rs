@@ -10,7 +10,7 @@
 //!    跟着预设走的话，把别人的预设导进来会连输出目录一起改掉。
 //!
 //! 文件格式是自己写的 `key=value`（不用 serde，省一个依赖），
-//! 位置在 `%APPDATA%\PicPress\settings.ini`，可以直接用记事本改。
+//! 位置在 `%APPDATA%\SpryPic\settings.ini`，可以直接用记事本改。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::model::*;
 
-const APP_DIR: &str = "PicPress";
+const APP_DIR: &str = "SpryPic";
 const FILE_NAME: &str = "settings.ini";
 
 // ---------------------------------------------------------------- 压缩画像
@@ -199,7 +199,7 @@ fn status_of(key: &str) -> ItemStatus {
 
 /// 写会话。只保留源文件还在的条目，避免恢复出一堆死项。
 pub fn save_session(items: &[SessionItem]) -> Result<(), String> {
-    let mut text = String::from("# PicPress session v1\n");
+    let mut text = String::from("# SpryPic session v1\n");
     let mut kept = 0usize;
     for it in items {
         if !it.src.is_file() {
@@ -649,7 +649,7 @@ pub fn save_to(path: &Path, store: &Store) -> Result<(), String> {
 fn render(store: &Store) -> String {
     let s = &store.settings;
     let mut out = String::new();
-    out.push_str("# PicPress 设置\n");
+    out.push_str("# SpryPic 设置\n");
     out.push_str("# 这个文件由程序自动维护，也可以手动改；删掉它就恢复出厂设置。\n");
     out.push_str("# 「重名时 = 覆盖原图」属于危险操作，永远不会被写在这里。\n\n");
 
@@ -915,7 +915,7 @@ mod tests {
     /// 真的走一遍磁盘：写文件 → 读回来 → 逐项对比
     #[test]
     fn survives_a_real_disk_round_trip() {
-        let dir = std::env::temp_dir().join("picpress_persist_test");
+        let dir = std::env::temp_dir().join("sprypic_persist_test");
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("settings.ini");
 

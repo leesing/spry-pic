@@ -2053,25 +2053,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
-name = "picpress"
-version = "0.8.0"
-dependencies = [
- "eframe",
- "epaint",
- "image",
- "jpeg-encoder",
- "libdeflater",
- "libwebp-sys2 0.2.0",
- "mozjpeg-rs",
- "oxipng",
- "palette",
- "quantette",
- "rfd",
- "windows",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "pin-project"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2643,6 +2624,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "sprypic"
+version = "0.8.0"
+dependencies = [
+ "eframe",
+ "epaint",
+ "image",
+ "jpeg-encoder",
+ "libdeflater",
+ "libwebp-sys2 0.2.0",
+ "mozjpeg-rs",
+ "oxipng",
+ "palette",
+ "quantette",
+ "rfd",
+ "windows",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

@@ -45,7 +45,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 
 /// 栅格化器的幂等标识。`Context::add_glyph_rasterizer` 靠它去重，
 /// 所以每帧调用都是安全的。
-const RASTERIZER_KEY: &str = "picpress::directwrite";
+const RASTERIZER_KEY: &str = "sprypic::directwrite";
 
 /// 汉字簇的渲染补偿（由 `theme::install_fonts` 设置）。
 ///
@@ -511,10 +511,10 @@ fn rasterize(request: &GlyphRasterizerRequest<'_>) -> Option<RasterizedGlyph> {
 ///
 /// 幂等：同一个 key 重复安装是空操作，所以每帧调用都行。
 ///
-/// 设环境变量 `PICPRESS_NO_DWRITE=1` 可以不装——留着做 A/B 对照，
+/// 设环境变量 `SPRYPIC_NO_DWRITE=1` 可以不装——留着做 A/B 对照，
 /// 同一份 exe 就能截出「走 DirectWrite」和「走 egui 原路径」两张图。
 pub fn install(ctx: &eframe::egui::Context) {
-    if std::env::var_os("PICPRESS_NO_DWRITE").is_some() {
+    if std::env::var_os("SPRYPIC_NO_DWRITE").is_some() {
         return;
     }
     let rasterizer = GlyphRasterizer::new(RASTERIZER_KEY, rasterize)

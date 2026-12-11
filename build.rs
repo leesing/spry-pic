@@ -36,12 +36,12 @@ fn main() {
 
     // rc 里的路径用正斜杠：反斜杠在字符串里容易被当成转义
     let ico_path = ico.display().to_string().replace('\\', "/");
-    let rc_src = out.join("picpress.rc");
+    let rc_src = out.join("sprypic.rc");
     if std::fs::write(&rc_src, format!("IDI_ICON1 ICON \"{ico_path}\"\n")).is_err() {
         return;
     }
 
-    let res = out.join("picpress.res");
+    let res = out.join("sprypic.res");
     let status = Command::new(&rc)
         .arg("/nologo")
         .arg(format!("/fo{}", res.display()))

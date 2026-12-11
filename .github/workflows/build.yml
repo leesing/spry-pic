@@ -25,6 +25,6 @@ jobs:
       - name: 产物
         uses: actions/upload-artifact@v4
         with:
-          name: PicPress-windows-x64
-          path: target/release/picpress.exe
+          name: SpryPic-windows-x64
+          path: target/release/SpryPic.exe
           if-no-files-found: error

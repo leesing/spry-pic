@@ -1,12 +1,16 @@
 [package]
-name = "picpress"
+name = "sprypic"
 version = "0.8.0"
 edition = "2021"
-description = "本地批量图片压缩工具（egui + eframe）"
+description = "SpryPic（轻捷）— 本地批量图片压缩工具（egui + eframe）"
 license = "MIT"
-# 仓库地址：换成你自己的 GitHub 地址后取消注释
-# repository = "https://github.com/<your-name>/picpress"
+repository = "https://github.com/Leesing/spry-pic"
 readme = "README.md"
+
+# 产物名固定成 SpryPic.exe（包名是小写的 sprypic，方便 crates 生态）
+[[bin]]
+name = "SpryPic"
+path = "src/main.rs"
 
 [dependencies]
 # 只启用 glow(OpenGL) 后端与默认字体，砍掉 accesskit/wayland 等无关依赖，缩短构建时间

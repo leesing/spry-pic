@@ -2,7 +2,7 @@
 // 关掉它程序也跟着退出。debug 版保留控制台，方便看 eprintln / panic。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! PicPress — 本地批量图片压缩工具
+//! SpryPic — 本地批量图片压缩工具
 //!
 //! 真实编码管线已接入（见 `encode.rs`）：
 //!   - 后台线程池并行处理，UI 不卡
@@ -49,7 +49,7 @@ const ROW_HEIGHT: f32 = 76.0;
 /// 是否启用 DirectWrite 字形栅格化（见 `dwrite_raster.rs` 顶部说明）。
 ///
 /// 默认开：它按字体文件建字形面，和 egui 用的是同一份字，不会串字体。
-/// 想对比"纯 skrifa"的效果，设环境变量 `PICPRESS_NO_DWRITE=1` 即可。
+/// 想对比"纯 skrifa"的效果，设环境变量 `SPRYPIC_NO_DWRITE=1` 即可。
 #[allow(dead_code)]
 const USE_DWRITE: bool = true;
 
@@ -64,12 +64,12 @@ fn main() -> eframe::Result<()> {
             // 无系统边框：标题栏自己画，边缘缩放与拖动交给 win.rs 里的命中测试
             .with_decorations(false)
             .with_icon(window_icon())
-            .with_title("PicPress"),
+            .with_title("SpryPic"),
         ..Default::default()
     };
 
     eframe::run_native(
-        "PicPress",
+        "SpryPic",
         options,
         Box::new(|cc| {
             // 字体在 App::new 里按「上次记住的字体」装（系统默认或指定字体），
@@ -79,7 +79,7 @@ fn main() -> eframe::Result<()> {
             //
             // 它按字体**文件**建字形面（见 `theme::install_fonts` 里把内置字体重到
             // 磁盘那一步），和 egui 用同一份字节，所以汉字走 ClearType、拉丁走
-            // skrifa 也不会串字体。设环境变量 PICPRESS_NO_DWRITE=1 可以关掉做对照。
+            // skrifa 也不会串字体。设环境变量 SPRYPIC_NO_DWRITE=1 可以关掉做对照。
             #[cfg(target_os = "windows")]
             if USE_DWRITE {
                 dwrite_raster::install(&cc.egui_ctx);
@@ -273,7 +273,7 @@ impl App {
         // 无边框：给窗口补回缩放样式并接管命中测试。
         // 窗口可能还没建好，没装上就在帧循环里接着重试。
         #[cfg(target_os = "windows")]
-        let win_hooked = win::attach("PicPress");
+        let win_hooked = win::attach("SpryPic");
         #[cfg(not(target_os = "windows"))]
         let win_hooked = false;
 
@@ -896,7 +896,7 @@ impl App {
 
                 let name = ui
                     .painter()
-                    .layout_no_wrap(String::from("PicPress"), theme::bold_font(16.0), p.text);
+                    .layout_no_wrap(String::from("SpryPic"), theme::bold_font(16.0), p.text);
                 let cy = rect.center().y;
                 let x0 = icon.right() + 11.0;
                 ui.painter().galley(
@@ -1185,7 +1185,7 @@ impl App {
             p.stroke.gamma_multiply(a)
         };
         let font = theme::font(13.0);
-        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("picpress-toast"));
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("sprypic-toast"));
         let painter = ctx.layer_painter(layer);
         let galley = painter.layout(text, font, fg, 560.0);
         let pad = Vec2::new(16.0, 9.0);
@@ -1312,7 +1312,7 @@ impl App {
                 );
 
                 let head = Rect::from_min_size(full.min, Vec2::new(w, 44.0));
-                dialog_header(ui, head, "关于 PicPress", p, &mut close);
+                dialog_header(ui, head, "关于 SpryPic", p, &mut close);
 
                 let body = Rect::from_min_max(Pos2::new(full.left(), head.bottom()), full.max);
                 ui.scope_builder(
@@ -1325,7 +1325,7 @@ impl App {
                             ui.add_space(54.0);
                             ui.vertical(|ui| {
                                 ui.label(
-                                    RichText::new("PicPress")
+                                    RichText::new("SpryPic")
                                         .font(theme::bold_font(18.0))
                                         .color(p.text),
                                 );
@@ -2618,7 +2618,7 @@ impl App {
         ui.add_space(8.0);
         ui.add_enabled_ui(false, |ui| {
             row_note(ui, "界面语言", "简体中文（多语言即将支持）", p);
-            row_note(ui, "资源管理器右键菜单", "即将支持「用 PicPress 压缩」", p);
+            row_note(ui, "资源管理器右键菜单", "即将支持「用 SpryPic 压缩」", p);
         });
 
         ui.add_space(10.0);
@@ -2995,7 +2995,7 @@ impl eframe::App for App {
         if !self.win_hooked {
             #[cfg(target_os = "windows")]
             {
-                self.win_hooked = win::attach("PicPress");
+                self.win_hooked = win::attach("SpryPic");
             }
         }
 
@@ -3141,7 +3141,7 @@ fn vsep(ui: &mut egui::Ui, p: Palette) {
 
 /// 目录能不能写：拿探针文件真试一次（目录本身不能用写句柄打开）
 fn probe_dir_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".picpress-probe-{}", std::process::id()));
+    let probe = dir.join(format!(".sprypic-probe-{}", std::process::id()));
     match std::fs::write(&probe, b"") {
         Ok(()) => {
             let _ = std::fs::remove_file(&probe);
