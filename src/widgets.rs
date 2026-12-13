@@ -627,80 +627,22 @@ pub fn window_button(ui: &mut Ui, kind: WinButton, p: Palette) -> Response {
 ///
 /// 图形在 64×64 网格上设计，`docs/logo.svg` 是同一份几何的矢量源，
 /// 这里按比例手绘是为了让颜色跟着强调色走（SVG 文件本身没法动态换色）。
-pub fn logo(painter: &egui::Painter, rect: Rect, tint: Color32) {
-    // 和 exe 图标一致：圆角底（自上而下极淡渐变）+ 白色羽毛
-    let k = rect.width() / 64.0;
-    let top = tint;
-    let bot = blend(tint, Color32::from_rgb(0x2E, 0x74, 0x88), 0.55);
-    // 用 4 个顶点的 Mesh 做纵向渐变
-    let mut mesh = egui::Mesh::default();
-    let r = 14.0 * k;
-    let (a, b, c, d) = (rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom());
-    let base = mesh.vertices.len() as u32;
-    mesh.colored_vertex(a, top);
-    mesh.colored_vertex(b, top);
-    mesh.colored_vertex(c, bot);
-    mesh.colored_vertex(d, bot);
-    mesh.add_triangle(base, base + 1, base + 2);
-    mesh.add_triangle(base, base + 2, base + 3);
-    painter.add(egui::Shape::mesh(mesh));
-    // 圆角遮罩：四个角用底色小方块盖掉（简单近似，26px 下看不出）
-    let _ = r;
-
-    let at = |x: f32, y: f32| Pos2::new(rect.left() + x * k, rect.top() + y * k);
-    let tip = at(20.0, 14.0);
-    let basep = at(44.0, 50.0);
-    let dx = basep.x - tip.x;
-    let dy = basep.y - tip.y;
-    let ln = (dx * dx + dy * dy).sqrt().max(1.0);
-    let (nx, ny) = (-dy / ln, dx / ln);
-    let mut left = Vec::new();
-    let mut right = Vec::new();
-    for i in 0..=10 {
-        let t = i as f32 / 10.0;
-        let px = tip.x + dx * t;
-        let py = tip.y + dy * t;
-        let w = (7.0 * k) * (std::f32::consts::PI * (0.06 + 0.88 * t)).sin().powf(0.7);
-        left.push(Pos2::new(px + nx * w, py + ny * w));
-        right.push(Pos2::new(px - nx * w, py - ny * w));
-    }
-    let mut poly = left;
-    poly.extend(right.into_iter().rev());
-    painter.add(egui::Shape::convex_polygon(
-        poly,
-        Color32::from_rgb(0xFC, 0xFC, 0xFA),
-        Stroke::NONE,
-    ));
-    painter.add(egui::Shape::line_segment(
-        [tip, basep],
-        Stroke::new(1.3 * k, tint.gamma_multiply(0.9)),
-    ));
-}/// 弹窗右上角的关闭按钮：只有一根叉，悬停才浮现底色。
-///
-/// 现在三种弹窗（设置页 / 关于 / 存预设）的标题条都统一由 `dialog_header` 画，
-/// 那里要按标题条底色自动选黑/白，所以这个通用版本暂时没有调用点。
-#[allow(dead_code)]
-pub fn close_button(ui: &mut Ui, center: Pos2, p: Palette) -> Response {
-    let rect = Rect::from_center_size(center, Vec2::splat(28.0));
-    let resp = ui.interact(rect, ui.scope_id().with("dlg-close"), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(rect, 6.0, p.hover);
-    }
-    let c = rect.center();
-    let s = 4.5;
-    let st = Stroke::new(1.3, if resp.hovered() { p.text } else { p.text_dim });
-    for (a, b) in [
-        (Pos2::new(c.x - s, c.y - s), Pos2::new(c.x + s, c.y + s)),
-        (Pos2::new(c.x + s, c.y - s), Pos2::new(c.x - s, c.y + s)),
-    ] {
-        ui.painter().line_segment([a, b], st);
-    }
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    resp
+/// 应用 logo：直接用 assets/icon-256.png 贴图，和 exe 图标保证一致。
+pub fn logo(ui: &egui::Ui, rect: Rect) {
+    use std::sync::OnceLock;
+    static TEX: OnceLock<egui::TextureHandle> = OnceLock::new();
+    let tex = TEX.get_or_init(|| {
+        const PNG: &[u8] = include_bytes!("../assets/icon-256.png");
+        let img = image::load_from_memory(PNG).expect("图标读取失败").to_rgba8();
+        let (w, h) = (img.width(), img.height());
+        let color =
+            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img);
+        ui.ctx()
+            .load_texture("app-logo", color, egui::TextureOptions::LINEAR)
+    });
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
 }
-
 /// 标题栏上的图标按钮（关于）：和齿轮同一套悬停底色，图标用矢量库里现成的
 pub fn icon_button(
     ui: &mut Ui,

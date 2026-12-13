@@ -909,7 +909,7 @@ impl App {
                     Pos2::new(rect.left() + 14.0, rect.center().y - 13.0),
                     Vec2::splat(26.0),
                 );
-                logo(ui.painter(), icon, p.accent);
+                logo(ui, icon);
 
                 // 英文名固定 Bookman、中文用默认字体，不跟随设置页的字体选择
                 let en = ui.painter().layout_no_wrap(
@@ -1355,7 +1355,7 @@ impl App {
                         ui.horizontal(|ui| {
                             let icon =
                                 Rect::from_min_size(ui.cursor().min, Vec2::splat(44.0));
-                            logo(ui.painter(), icon, p.accent);
+                            logo(ui, icon);
                             ui.add_space(54.0);
                             ui.vertical(|ui| {
                                 ui.label(
@@ -1691,19 +1691,27 @@ impl App {
                                         let col_w = (ui.available_width() - BADGE_COL - 16.0).max(96.0);
                                         // 窄窗口下按可用宽度丢信息：路径 → 迷你条/百分比
                                         let show_ratio = show_path && col_w >= 230.0;
-                                        // 内容高度：名字 20 + 路径(16+3) + 体积 16 + 行间距
-                                        // 三行文字都是固定高度：名字 20、副行 17，间距 3
-                                        let text_h: f32 = if show_path { 60.0 } else { 40.0 };
+                                        // 行内排布（按需求）：
+                                        // 三行：名字/路径/体积在整行可用高度里均匀分布
+                                        // 两行：首行顶对齐缩略图上沿，末行底对齐下沿
                                         let avail_h = row_h - 12.0;
-                                        let text_h = text_h.min(avail_h);
-                                        // 垂直居中，但至少留 4pt，避免贴住上下边
-                                        // 严格居中：上下留白相等，不再靠经验值补偿
-                                        let text_top_pad = ((avail_h - text_h) * 0.5).max(2.0);
+                                        const SUM3: f32 = 54.0; // 20 + 17 + 17
+                                        const SUM2: f32 = 37.0; // 20 + 17
+                                        let (gap, text_top_pad) = if show_path {
+                                            let g = ((avail_h - SUM3) / 4.0).max(2.0);
+                                            (g, g)
+                                        } else {
+                                            (
+                                                (44.0 - SUM2).max(4.0),
+                                                ((avail_h - 44.0) * 0.5).max(2.0),
+                                            )
+                                        };
+                                        let text_h: f32 = if show_path { avail_h } else { 44.0 };
                                         let tc = ui.allocate_ui_with_layout(
                                             Vec2::new(col_w, text_h),
                                             Layout::top_down(Align::Min),
                                             |ui| {
-                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                            ui.spacing_mut().item_spacing.y = gap;
                                             ui.add_space(text_top_pad);
 
                                             // 第一行：文件名（左对齐、截断）+ 格式徽章 + 状态徽章。
