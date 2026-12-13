@@ -13,7 +13,7 @@
 # 那正是「受控文件夹访问」会拦写入的原因，拿到证书后重跑本脚本即可。
 
 param(
-    [string]$Version = "0.8.0"
+    [string]$Version = "0.8.5"
 )
 
 $ErrorActionPreference = "Stop"

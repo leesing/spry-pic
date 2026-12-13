@@ -1522,6 +1522,8 @@ impl App {
                 let thumbs = &self.thumbs;
 
                 ScrollArea::vertical()
+                    // 固定 id：上面的控件增减时自动 id 会变，滚动位置就丢了
+                    .id_salt("queue-scroll")
                     .auto_shrink([false, false])
                     .show_rows(ui, ROW_HEIGHT, total, |ui, range| {
                         // 行与行之间不留缝，整块铺满
@@ -1844,6 +1846,8 @@ impl App {
                     i.smooth_scroll_delta != egui::Vec2::ZERO || i.pointer.any_down()
                 });
                 let scroll_out = ScrollArea::vertical()
+                    // 固定 id：开关展开会增减控件，自动 id 一变滚动位置就归零
+                    .id_salt("panel-scroll")
                     .auto_shrink([false, false])
                     // 滚动条常驻：内容高度变化时不再「出现/消失」，宽度就不会跳
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)

@@ -37,7 +37,46 @@ fn main() {
     // rc 里的路径用正斜杠：反斜杠在字符串里容易被当成转义
     let ico_path = ico.display().to_string().replace('\\', "/");
     let rc_src = out.join("sprypic.rc");
-    if std::fs::write(&rc_src, format!("IDI_ICON1 ICON \"{ico_path}\"\n")).is_err() {
+
+    // 版本资源：文件属性里能看到版本号，安装器也读这个
+    let ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| String::from("0.0.0"));
+    let nums: Vec<u32> = ver
+        .split('.')
+        .map(|x| x.parse::<u32>().unwrap_or(0))
+        .collect();
+    let (a, b, c) = (
+        nums.first().copied().unwrap_or(0),
+        nums.get(1).copied().unwrap_or(0),
+        nums.get(2).copied().unwrap_or(0),
+    );
+    let rc_body = format!(
+        "IDI_ICON1 ICON \"{ico_path}\"\n\
+         1 VERSIONINFO\n\
+         FILEVERSION {a},{b},{c},0\n\
+         PRODUCTVERSION {a},{b},{c},0\n\
+         FILEFLAGSMASK 0x3fL\n\
+         FILEFLAGS 0x0L\n\
+         FILEOS 0x40004L\n\
+         FILETYPE 0x1L\n\
+         FILESUBTYPE 0x0L\n\
+         BEGIN\n\
+         BLOCK \"StringFileInfo\"\n\
+         BEGIN\n\
+         BLOCK \"080404B0\"\n\
+         BEGIN\n\
+         VALUE \"FileVersion\", \"{ver}\"\n\
+         VALUE \"ProductVersion\", \"{ver}\"\n\
+         VALUE \"ProductName\", \"SpryPic\"\n\
+         VALUE \"FileDescription\", \"SpryPic batch image compressor\"\n\
+         END\n\
+         END\n\
+         BLOCK \"VarFileInfo\"\n\
+         BEGIN\n\
+         VALUE \"Translation\", 0x804, 1200\n\
+         END\n\
+         END\n"
+    );
+    if std::fs::write(&rc_src, rc_body).is_err() {
         return;
     }
 
