@@ -1631,8 +1631,8 @@ impl App {
                                         check_box(ui, &mut item.checked, p);
                                         thumbnail(ui, item.thumb.as_ref(), p, 44.0);
 
-                                        let col_w = (ui.available_width() - 4.0).max(96.0);
-                                        ui.allocate_ui_with_layout(
+                                        let col_w = (ui.available_width() - BADGE_COL - 10.0).max(96.0);
+                                        let tc = ui.allocate_ui_with_layout(
                                             Vec2::new(col_w, ROW_HEIGHT - 16.0),
                                             Layout::top_down(Align::Min),
                                             |ui| {
@@ -1663,32 +1663,6 @@ impl App {
                                                         );
                                                     },
                                                 );
-                                                // 右侧竖列：上面格式徽标、下面状态徽章（文字），整列贴右
-                                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                                ui.allocate_ui_with_layout(
-                                                    Vec2::new(BADGE_COL, ROW_HEIGHT - 22.0),
-                                                    Layout::top_down(Align::Max),
-                                                    |ui| {
-                                                        ui.add_space(1.0);
-                                                        if !ext.is_empty() {
-                                                            format_badge_sized(
-                                                                ui,
-                                                                &ext,
-                                                                BADGE_COL,
-                                                                p,
-                                                            );
-                                                        }
-                                                        ui.add_space(3.0);
-                                                        badge_sized(
-                                                            ui,
-                                                            status.label(),
-                                                            st_fg,
-                                                            st_bg,
-                                                            BADGE_COL,
-                                                        );
-                                                    },
-                                                );
-                                                });
                                             });
 
                                             // 第二行：所在目录，灰色小字
@@ -1797,7 +1771,58 @@ impl App {
                                         );
                                         },
                                     );
+                                    // 徽章列放在文字列外面：它比三行文字矮，
+                                    // 不会再把这个行撑高
+
                                 });
+
+                            // 右侧两枚徽章直接用 painter 画：不参与布局，就不会把行撑高
+                            {
+                                let bx = row_rect.right() - 8.0 - BADGE_COL;
+                                let mut by = row_rect.top() + 16.0;
+                                if !ext.is_empty() {
+                                    let r = Rect::from_min_size(
+                                        Pos2::new(bx, by),
+                                        Vec2::new(BADGE_COL, 21.0),
+                                    );
+                                    let (ffg, fbg) = format_colors(&ext, p);
+                                    ui.painter().rect_filled(r, 10.5, fbg);
+                                    let face = egui::FontId::new(
+                                        crate::theme::quantize_size(11.0),
+                                        egui::FontFamily::Name("bookman".into()),
+                                    );
+                                    let g = ui
+                                        .painter()
+                                        .layout_no_wrap(ext.to_uppercase(), face, ffg);
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            r.center().x - g.size().x * 0.5,
+                                            r.center().y - g.size().y * 0.5,
+                                        ),
+                                        g,
+                                        ffg,
+                                    );
+                                    by += 25.0;
+                                }
+                                let r2 = Rect::from_min_size(
+                                    Pos2::new(bx, by),
+                                    Vec2::new(BADGE_COL, 21.0),
+                                );
+                                ui.painter().rect_filled(r2, 10.5, st_bg);
+                                let g2 = ui.painter().layout_no_wrap(
+                                    status.label().to_owned(),
+                                    crate::theme::font(11.5),
+                                    st_fg,
+                                );
+                                ui.painter().galley(
+                                    Pos2::new(
+                                        r2.center().x - g2.size().x * 0.5,
+                                        r2.center().y - g2.size().y * 0.5,
+                                    ),
+                                    g2,
+                                    st_fg,
+                                );
+                            }
 
                             // 整行都是「选中这张」的操作：手型；勾选框那边会把它改回箭头。
                             // 这里不再挂整行 tooltip——提示层盖到行上会和悬停互相抢，
@@ -1956,26 +1981,27 @@ impl App {
                         }
                     }
 
-                    // 把「记住参数」和「自动执行」分开这件事明写在界面上
-                    if !self.persist_ok {
-                        ui.label(
-                            RichText::new("批处理模式 · 本次运行的参数不会写入配置")
-                                .size(13.0)
-                                .color(p.warn),
-                        );
-                    } else if self.settings_dirty(&s) {
-                        ui.label(
-                            RichText::new("参数有改动，正在自动保存…")
-                                .size(13.0)
-                                .color(p.text_dim),
-                        );
-                    } else if false {
-                        ui.label(
-                            RichText::new("")
-                                .size(13.0)
-                                .color(p.good.gamma_multiply(0.9)),
-                        );
-                    }
+                    // 保存状态放在固定高 16 的槽位里：文字出现/消失都不会推动下方内容，
+                    // 否则每次点按钮都会让滚动位置跟着跳
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 16.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let (text, color) = if !self.persist_ok {
+                                (
+                                    "批处理模式 · 参数不写入配置".to_string(),
+                                    p.warn,
+                                )
+                            } else if self.settings_dirty(&s) {
+                                (String::from("参数有改动，正在自动保存…"), p.text_dim)
+                            } else {
+                                (String::new(), p.text_dim)
+                            };
+                            if !text.is_empty() {
+                                ui.label(RichText::new(text).size(11.5).color(color));
+                            }
+                        },
+                    );
 
                     ui.add_space(8.0);
                     ui.separator();
