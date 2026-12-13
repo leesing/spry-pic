@@ -1931,9 +1931,9 @@ impl App {
                                 .size(13.0)
                                 .color(p.text_dim),
                         );
-                    } else {
+                    } else if false {
                         ui.label(
-                            RichText::new("参数会记住，但不会自动开始")
+                            RichText::new("")
                                 .size(13.0)
                                 .color(p.good.gamma_multiply(0.9)),
                         );
@@ -2028,8 +2028,7 @@ impl App {
                     ui.separator();
                     ui.add_space(8.0);
 
-                    // 尺寸
-                    ui.label(RichText::new("尺寸").size(13.0).color(p.text_dim));
+                    // 尺寸：标题与开关合并成一行（原来「尺寸」+「调整尺寸」重复）
                     switch(ui, "调整尺寸", &mut s.resize_on, p)
                         .on_hover_text("按像素 / 百分比 / 长边统一缩放，比例不变");
                     ui.add_enabled_ui(s.resize_on, |ui| {
