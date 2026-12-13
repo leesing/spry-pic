@@ -1321,7 +1321,7 @@ impl App {
         }
         let p = self.palette();
         let mut close = false;
-        let (w, h) = (486.0, 356.0);
+        let (w, h) = (520.0, 424.0);
         let full = Rect::from_center_size(ctx.content_rect().center(), Vec2::new(w, h));
 
         egui::Area::new(egui::Id::unique("about-page"))
@@ -1389,18 +1389,25 @@ impl App {
                             .size(13.0)
                             .color(p.text_dim),
                         );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(RichText::new("作者").size(12.0).color(p.text_dim));
-                            ui.label(RichText::new("SpryPic 作者").size(13.0).color(p.text));
-                            ui.add_space(8.0);
-                            ui.label(RichText::new("GitHub").size(12.0).color(p.text_dim));
+                        ui.add_space(8.0);
+                        hrow(ui, 22.0, |ui| {
+                            ui.label(RichText::new("作者：").size(12.0).color(p.text_dim));
                             ui.hyperlink_to(
-                                RichText::new("github.com/sprypic/sprypic").size(13.0),
-                                "https://github.com/sprypic/sprypic",
+                                RichText::new("Leesing").size(13.0),
+                                "https://github.com/leesing",
                             );
                         });
+                        ui.add_space(2.0);
+                        hrow(ui, 22.0, |ui| {
+                            ui.label(
+                                RichText::new("GitHub 开源仓库：").size(12.0).color(p.text_dim),
+                            );
+                            ui.hyperlink_to(
+                                RichText::new("https://github.com/leesing/spry-pic").size(13.0),
+                                "https://github.com/leesing/spry-pic",
+                            );
+                        });
+                        ui.add_space(4.0);
 
                         // ---- 自检 ----
                         // 写入失败（os error 5）只能靠现场判断，所以把三个关键位置的
@@ -1564,6 +1571,7 @@ impl App {
                 // 宽队列：名字 + 路径 + 体积（84）；窄队列：名字 + 体积（64）
                 let show_path = ui.available_width() >= 280.0;
                 let row_h = if show_path { ROW_HEIGHT } else { 64.0 };
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ScrollArea::vertical()
                     // 固定 id：上面的控件增减时自动 id 会变，滚动位置就丢了
                     .id_salt("queue-scroll")
@@ -1611,7 +1619,12 @@ impl App {
                             } else {
                                 zebra
                             };
-                            ui.painter().rect_filled(row_rect, 0.0, bg);
+                            // 上下各外扩半像素：否则相邻行之间会露出细缝
+                            ui.painter().rect_filled(
+                                row_rect.expand2(Vec2::new(0.0, 0.5)),
+                                0.0,
+                                bg,
+                            );
                             if is_sel {
                                 // 左侧 4px 主题色竖线（规范：选中 = 底色 + 左竖条）
                                 let bar = Rect::from_min_size(
@@ -1679,13 +1692,13 @@ impl App {
                                         // 窄窗口下按可用宽度丢信息：路径 → 迷你条/百分比
                                         let show_ratio = show_path && col_w >= 230.0;
                                         // 内容高度：名字 20 + 路径(16+3) + 体积 16 + 行间距
-                                        // 名字 20 + 路径 19 + 体积 18，行间距 3
-                                        let text_h: f32 = if show_path { 60.0 } else { 41.0 };
+                                        // 三行文字都是固定高度：名字 20、副行 17，间距 3
+                                        let text_h: f32 = if show_path { 60.0 } else { 40.0 };
                                         let avail_h = row_h - 12.0;
                                         let text_h = text_h.min(avail_h);
                                         // 垂直居中，但至少留 4pt，避免贴住上下边
-                                        let text_top_pad =
-                                            ((avail_h - text_h) * 0.5).clamp(4.0, 12.0);
+                                        // 严格居中：上下留白相等，不再靠经验值补偿
+                                        let text_top_pad = ((avail_h - text_h) * 0.5).max(2.0);
                                         let tc = ui.allocate_ui_with_layout(
                                             Vec2::new(col_w, text_h),
                                             Layout::top_down(Align::Min),
@@ -1722,20 +1735,30 @@ impl App {
 
                                             // 第二行：所在目录，灰色小字（窄窗口下省掉）
                                             if show_path && !dir.is_empty() {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(dir.clone())
-                                                            .size(12.0)
-                                                            .color(
-                                                                p.text_dim.gamma_multiply(0.8),
-                                                            ),
-                                                    )
-                                                    .truncate(),
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(col_w, 17.0),
+                                                    Layout::left_to_right(Align::Center),
+                                                    |ui| {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(dir.clone())
+                                                                    .size(12.0)
+                                                                    .color(
+                                                                        p.text_dim
+                                                                            .gamma_multiply(0.8),
+                                                                    ),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    },
                                                 );
                                             }
 
                                             // 第三行：体积变化 + 迷你条 + 节省率
-                                            ui.horizontal(|ui| {
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(col_w, 17.0),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
                                                 match (status, out_size) {
                                                     (ItemStatus::Done, Some(o))
@@ -1823,7 +1846,8 @@ impl App {
                                                         }
                                                     }
                                                 }
-                                            });
+                                            },
+                                            );
                                             },
                                         );
                                         },
@@ -2589,14 +2613,6 @@ impl App {
             self.font.clone()
         };
         let width = ui.available_width();
-        // 搜索框放在下拉外面：放进弹出层里一聚焦就会把弹层关掉
-        hrow(ui, 30.0, |ui| {
-            ui.add(
-                line_edit(&mut self.font_filter, ui.available_width())
-                    .hint_text("搜索字体…"),
-            );
-        });
-        ui.add_space(4.0);
         egui::ComboBox::from_id_salt("ui-font")
             .selected_text(RichText::new(current).size(13.0))
             .width(width)

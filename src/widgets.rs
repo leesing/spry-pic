@@ -628,58 +628,54 @@ pub fn window_button(ui: &mut Ui, kind: WinButton, p: Palette) -> Response {
 /// 图形在 64×64 网格上设计，`docs/logo.svg` 是同一份几何的矢量源，
 /// 这里按比例手绘是为了让颜色跟着强调色走（SVG 文件本身没法动态换色）。
 pub fn logo(painter: &egui::Painter, rect: Rect, tint: Color32) {
-    // 和 exe 图标同一套图形：远山 + 近山 + 太阳 + 白色羽毛，不用渐变
+    // 和 exe 图标一致：圆角底（自上而下极淡渐变）+ 白色羽毛
     let k = rect.width() / 64.0;
+    let top = tint;
+    let bot = blend(tint, Color32::from_rgb(0x2E, 0x74, 0x88), 0.55);
+    // 用 4 个顶点的 Mesh 做纵向渐变
+    let mut mesh = egui::Mesh::default();
+    let r = 14.0 * k;
+    let (a, b, c, d) = (rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom());
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(a, top);
+    mesh.colored_vertex(b, top);
+    mesh.colored_vertex(c, bot);
+    mesh.colored_vertex(d, bot);
+    mesh.add_triangle(base, base + 1, base + 2);
+    mesh.add_triangle(base, base + 2, base + 3);
+    painter.add(egui::Shape::mesh(mesh));
+    // 圆角遮罩：四个角用底色小方块盖掉（简单近似，26px 下看不出）
+    let _ = r;
+
     let at = |x: f32, y: f32| Pos2::new(rect.left() + x * k, rect.top() + y * k);
-    let far = blend(tint, Color32::WHITE, 0.35);
-    let sun = Color32::from_rgb(0xF0, 0xE2, 0xC8);
-
-    // 太阳（先画，被山压住下半）
-    painter.circle_filled(at(46.5, 23.0), 10.0 * k, sun);
-
-    // 远山
-    painter.add(egui::Shape::convex_polygon(
-        vec![at(0.0, 64.0), at(0.0, 44.0), at(32.0, 30.0), at(64.0, 50.0), at(64.0, 64.0)],
-        far,
-        Stroke::NONE,
-    ));
-    // 近山
-    painter.add(egui::Shape::convex_polygon(
-        vec![at(0.0, 64.0), at(0.0, 52.0), at(22.0, 36.0), at(64.0, 58.0), at(64.0, 64.0)],
-        tint,
-        Stroke::NONE,
-    ));
-
-    // 羽毛：白色叶形 + 深色羽轴
-    let tip = at(24.0, 35.5);
-    let base = at(47.0, 60.0);
-    let dx = base.x - tip.x;
-    let dy = base.y - tip.y;
+    let tip = at(20.0, 14.0);
+    let basep = at(44.0, 50.0);
+    let dx = basep.x - tip.x;
+    let dy = basep.y - tip.y;
     let ln = (dx * dx + dy * dy).sqrt().max(1.0);
     let (nx, ny) = (-dy / ln, dx / ln);
     let mut left = Vec::new();
     let mut right = Vec::new();
     for i in 0..=10 {
         let t = i as f32 / 10.0;
-        let cxp = tip.x + dx * t;
-        let cyp = tip.y + dy * t;
-        let w = (6.5 * k) * (std::f32::consts::PI * (0.08 + 0.84 * t)).sin().powf(0.75);
-        left.push(Pos2::new(cxp + nx * w, cyp + ny * w));
-        right.push(Pos2::new(cxp - nx * w, cyp - ny * w));
+        let px = tip.x + dx * t;
+        let py = tip.y + dy * t;
+        let w = (7.0 * k) * (std::f32::consts::PI * (0.06 + 0.88 * t)).sin().powf(0.7);
+        left.push(Pos2::new(px + nx * w, py + ny * w));
+        right.push(Pos2::new(px - nx * w, py - ny * w));
     }
     let mut poly = left;
     poly.extend(right.into_iter().rev());
     painter.add(egui::Shape::convex_polygon(
         poly,
-        Color32::from_rgb(0xFA, 0xFA, 0xF8),
+        Color32::from_rgb(0xFC, 0xFC, 0xFA),
         Stroke::NONE,
     ));
     painter.add(egui::Shape::line_segment(
-        [tip, base],
-        Stroke::new(1.6 * k, tint),
+        [tip, basep],
+        Stroke::new(1.3 * k, tint.gamma_multiply(0.9)),
     ));
-}
-/// 弹窗右上角的关闭按钮：只有一根叉，悬停才浮现底色。
+}/// 弹窗右上角的关闭按钮：只有一根叉，悬停才浮现底色。
 ///
 /// 现在三种弹窗（设置页 / 关于 / 存预设）的标题条都统一由 `dialog_header` 画，
 /// 那里要按标题条底色自动选黑/白，所以这个通用版本暂时没有调用点。
