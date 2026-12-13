@@ -244,6 +244,19 @@ pub fn status_dot(ui: &mut Ui, fg: Color32, bg: Color32, icon: Option<Icon>) -> 
     resp
 }
 
+
+/// 输出格式的一句话说明（下拉框下面那行小字）
+pub fn format_desc(f: crate::model::OutFormat) -> &'static str {
+    use crate::model::OutFormat as F;
+    match f {
+        F::Keep => "跟随原图格式：JPEG 仍是 JPEG，PNG 仍是 PNG",
+        F::Jpeg => "JPEG 体积小、兼容性最好，适合照片",
+        F::Png => "PNG 无损 + 透明通道，适合图标、截图",
+        F::Webp => "WebP 比 JPEG 小 25%~35%，现代软件都支持",
+        F::Avif => "AVIF 体积最小，目前还没接入编码器",
+    }
+}
+
 pub fn format_badge(ui: &mut Ui, ext: &str, p: Palette) -> Response {
     let (fg, bg) = format_colors(ext, p);
     badge(ui, None, &ext.to_uppercase(), fg, bg)

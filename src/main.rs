@@ -1953,93 +1953,123 @@ impl App {
                     ui.separator();
                     ui.add_space(8.0);
 
-                    // 压缩方式
-                    ui.label(RichText::new("压缩方式").size(13.0).color(p.text_dim));
-                    // 输出格式明确选了 PNG，质量滑块就要按「色数」说话
-                    let png_out = s.format == OutFormat::Png;
+                    // ---------- 压缩等级 ----------
+                    section_label(ui, "压缩等级", p);
+                    // 两档：指定质量 / 目标体积（内部仍用原来的三种策略，只是入口收成两档）
+                    let by_quality = s.mode != CompressMode::TargetSize;
+                    let mut pick_quality = by_quality;
                     if let Some(v) = segmented(
                         ui,
-                        s.mode,
-                        &[
-                            (CompressMode::KeepDetail, "保持清晰"),
-                            (CompressMode::Smaller, "文件更小"),
-                            (CompressMode::TargetSize, "指定大小"),
-                        ],
+                        pick_quality,
+                        &[(true, "指定质量"), (false, "目标体积")],
                         p,
                     ) {
-                        s.mode = v;
+                        pick_quality = v;
                     }
-
-                    match s.mode {
-                        CompressMode::KeepDetail => {
-                            let hint = if png_out {
-                                "PNG 无损：只做可逆的最优压缩，像素一个都不动"
-                            } else {
-                                "JPEG 质量 90 + 4:4:4，保住文字和彩色边缘"
-                            };
-                            ui.label(RichText::new(hint).size(13.0).color(p.text_dim));
-                        }
-                        CompressMode::Smaller => {
-                            // 质量是 u8（参数表里存的就是 u8），滑块统一吃 u32
-                            let mut q = s.quality as u32;
-                            capsule_slider(
-                                ui,
-                                if png_out { "色数" } else { "质量" },
-                                &mut q,
-                                10..=100,
-                                "",
-                                p,
-                            );
-                            s.quality = q.clamp(10, 100) as u8;
-                            let hint = if png_out {
-                                format!(
-                                    "调色板 {} 色，100 档为无损",
-                                    png::colors_for_quality(s.quality)
-                                )
-                            } else {
-                                String::from("质量 ≥88 时自动切到 4:4:4 色度采样")
-                            };
-                            ui.label(RichText::new(hint).size(13.0).color(p.text_dim));
-                        }
-                        CompressMode::TargetSize => {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("目标").size(13.0).color(p.text_dim));
-                                ui.add(
-                                    egui::DragValue::new(&mut s.target_kb)
-                                        .range(20..=5000)
-                                        .speed(5.0)
-                                        .suffix(" KB"),
-                                );
-                            });
-                            ui.label(
-                                RichText::new("先压进预算（PNG 先量化、其它先调质量），装不下才缩长宽")
-                                    .size(13.0)
-                                    .color(p.text_dim),
-                            );
-                        }
+                    if pick_quality != by_quality {
+                        s.mode = if pick_quality {
+                            CompressMode::Smaller
+                        } else {
+                            CompressMode::TargetSize
+                        };
                     }
+                    ui.add_space(6.0);
 
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("输出格式").size(13.0).color(p.text_dim));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            egui::ComboBox::from_id_salt("fmt")
-                                .selected_text(s.format.label())
-                                .width(140.0)
-                                .show_ui(ui, |ui| {
-                                    for f in OutFormat::ALL {
-                                        ui.selectable_value(&mut s.format, f, f.label());
-                                    }
-                                });
+                    if pick_quality {
+                        // 质量滑块（PNG 输出时按色数说话）
+                        let png_out = s.format == OutFormat::Png;
+                        let mut q = s.quality as u32;
+                        capsule_slider(
+                            ui,
+                            if png_out { "色数" } else { "质量" },
+                            &mut q,
+                            10..=100,
+                            "",
+                            p,
+                        );
+                        s.quality = q.clamp(10, 100) as u8;
+
+                        // 常用档位：点一下到对应质量，省得慢慢拖
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            for (label, v) in [
+                                ("极小 45", 45u8),
+                                ("轻盈 68", 68),
+                                ("均衡 78", 78),
+                                ("高清 90", 90),
+                                ("近无损 100", 100),
+                            ] {
+                                let active = (s.quality as i16 - v as i16).abs() <= 3;
+                                if preset(ui, label, active, p).clicked() {
+                                    s.quality = v;
+                                }
+                            }
                         });
-                    });
+
+                        // 无损编码：等价于质量拉满（PNG 走可逆的最优压缩）
+                        ui.add_space(6.0);
+                        let mut lossless = s.quality >= 100;
+                        let resp = switch(ui, "无损编码", &mut lossless, p);
+                        if resp.changed() {
+                            s.quality = if lossless { 100 } else { 90 };
+                        }
+                        ui.label(
+                            RichText::new(if png_out {
+                                "PNG：只做可逆压缩，像素一个都不动"
+                            } else {
+                                "仅 PNG / WebP 真正无损；JPEG 下等于质量 100"
+                            })
+                            .size(11.0)
+                            .color(p.text_dim),
+                        );
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("目标").size(13.0).color(p.text_dim));
+                            ui.add(
+                                egui::DragValue::new(&mut s.target_kb)
+                                    .range(20..=5000)
+                                    .speed(5.0)
+                                    .suffix(" KB"),
+                            );
+                        });
+                        ui.label(
+                            RichText::new("先压进预算（PNG 先量化、其它先调质量），装不下才缩长宽")
+                                .size(11.0)
+                                .color(p.text_dim),
+                        );
+                    }
+
+                    ui.add_space(10.0);
+
+                    // ---------- 输出格式 ----------
+                    section_label(ui, "输出格式", p);
+                    egui::ComboBox::from_id_salt("fmt")
+                        .selected_text(s.format.label())
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for f in OutFormat::ALL {
+                                ui.selectable_value(&mut s.format, f, f.label());
+                            }
+                        });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format_desc(s.format))
+                            .size(11.0)
+                            .color(p.text_dim),
+                    );
 
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(8.0);
 
-                    // 尺寸：标题与开关合并成一行（原来「尺寸」+「调整尺寸」重复）
-                    switch(ui, "调整尺寸", &mut s.resize_on, p)
+                    // ---------- 尺寸调整 ----------
+                    section_label(
+                        ui,
+                        if s.resize_on { "尺寸调整" } else { "尺寸调整 · 未启用" },
+                        p,
+                    );
+                    switch(ui, "调整图片尺寸", &mut s.resize_on, p)
                         .on_hover_text("按像素 / 百分比 / 长边统一缩放，比例不变");
                     ui.add_enabled_ui(s.resize_on, |ui| {
                         switch(ui, "不放大", &mut s.no_upscale, p)
@@ -2235,20 +2265,35 @@ impl App {
                     ui.separator();
                     ui.add_space(8.0);
 
-                    // 输出
-                    ui.label(RichText::new("保存位置").size(13.0).color(p.text_dim));
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut s.out_dir)
-                                .hint_text("与原图同目录")
-                                .desired_width(ui.available_width() - 52.0),
-                        );
-                        if ghost_button(ui, "选择", 48.0, p).clicked() {
-                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                s.out_dir = dir.display().to_string();
-                            }
+                    // ---------- 保存位置 ----------
+                    section_label(ui, "保存位置", p);
+                    let same = s.out_dir.trim().is_empty();
+                    if let Some(v) = segmented(
+                        ui,
+                        same,
+                        &[(true, "原文件夹"), (false, "指定文件夹")],
+                        p,
+                    ) {
+                        if v {
+                            s.out_dir.clear();
+                        } else if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            s.out_dir = dir.display().to_string();
                         }
-                    });
+                    }
+                    if !s.out_dir.trim().is_empty() {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut s.out_dir)
+                                    .desired_width(ui.available_width() - 52.0),
+                            );
+                            if ghost_button(ui, "选择", 48.0, p).clicked() {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    s.out_dir = dir.display().to_string();
+                                }
+                            }
+                        });
+                    }
                     // 输出目录写不进去时常驻红字提示：Windows 的「受控文件夹访问」
                     // 会拦未签名程序写用户目录，等压完才报错太晚
                     {
@@ -2383,21 +2428,21 @@ impl App {
                             });
                     }
 
-                    ui.add_space(8.0);
-                    egui::CollapsingHeader::new(RichText::new("高级").size(13.0))
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            ui.add_enabled_ui(!running, |ui| {
-                                switch(ui, "保留 EXIF", &mut s.keep_exif, p).on_hover_text(
-                                    "相机、镜头、时间、GPS 原样带走，方向和宽高按新尺寸改。\n\
-                                     注意：GPS 位置也会保留，对外发图前想清楚。",
-                                );
-                            });
-                            ui.add_space(4.0);
-                            ui.add_enabled_ui(!running, |ui| {
-                                capsule_slider(ui, "并发数", &mut s.concurrency, 1..=16, "", p);
-                            });
-                        });
+                    // ---------- 其他（默认展开，不做折叠）----------
+                    section_label(ui, "其他", p);
+                    ui.add_enabled_ui(!running, |ui| {
+                        switch(ui, "保留 EXIF", &mut s.keep_exif, p).on_hover_text(
+                            "相机、镜头、时间、GPS 原样带走，方向和宽高按新尺寸改。\n\
+                             注意：GPS 位置也会保留，对外发图前想清楚。",
+                        );
+                        ui.label(
+                            RichText::new("默认移除拍摄位置等元数据")
+                                .size(11.0)
+                                .color(p.text_dim),
+                        );
+                        ui.add_space(8.0);
+                        capsule_slider(ui, "并发数", &mut s.concurrency, 1..=16, "", p);
+                    });
 
                     ui.add_space(16.0);
                 });
