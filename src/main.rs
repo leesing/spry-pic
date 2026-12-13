@@ -426,7 +426,7 @@ impl App {
 
     /// 改完等 600ms 再落盘
     fn autosave_tick(&mut self) {
-        if !self.persist_ok {
+        if !self.persist_ok && self.toast.is_empty() {
             return;
         }
         if !self.settings_dirty(&self.settings) {
@@ -1632,6 +1632,9 @@ impl App {
                                         thumbnail(ui, item.thumb.as_ref(), p, 44.0);
 
                                         let col_w = (ui.available_width() - BADGE_COL - 10.0).max(96.0);
+                                        // 窄窗口下按可用宽度丢信息：路径 → 迷你条/百分比
+                                        let show_path = col_w >= 150.0;
+                                        let show_ratio = col_w >= 196.0;
                                         let tc = ui.allocate_ui_with_layout(
                                             Vec2::new(col_w, ROW_HEIGHT - 16.0),
                                             Layout::top_down(Align::Min),
@@ -1644,8 +1647,8 @@ impl App {
                             // 内容按容器居中，短文件名就飘到中间去了
                             ui.horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                                let name_w =
-                                                    (col_w - BADGE_COL - 10.0).max(40.0);
+                                                // col_w 已经扣过徽章宽度，这里直接用满
+                                                let name_w = col_w.max(40.0);
                                                 ui.allocate_ui_with_layout(
                                                     Vec2::new(name_w, 20.0),
                                                     Layout::left_to_right(Align::Center),
@@ -1665,8 +1668,8 @@ impl App {
                                                 );
                                             });
 
-                                            // 第二行：所在目录，灰色小字
-                                            if !dir.is_empty() {
+                                            // 第二行：所在目录，灰色小字（窄窗口下省掉）
+                                            if show_path && !dir.is_empty() {
                                                 ui.add(
                                                     egui::Label::new(
                                                         RichText::new(dir.clone())
@@ -1710,24 +1713,26 @@ impl App {
                                                             .font(theme::bold_font(12.5))
                                                             .color(p.text),
                                                         );
-                                                        // 迷你条：长度就是节省比例，
-                                                        // 一排扫下去比只看百分数直观
-                                                        let (bar, _) = ui.allocate_exact_size(
-                                                            Vec2::new(44.0, 4.0),
-                                                            Sense::hover(),
-                                                        );
-                                                        mini_bar(
-                                                            ui.painter(),
-                                                            bar,
-                                                            ratio,
-                                                            p.good,
-                                                            p.input_bg,
-                                                        );
-                                                        ui.label(
-                                                            RichText::new(ratio_text(ratio))
-                                                                .font(theme::bold_font(12.0))
-                                                                .color(p.good),
-                                                        );
+                                                        if show_ratio {
+                                                            // 迷你条：长度就是节省比例，
+                                                            // 一排扫下去比只看百分数直观
+                                                            let (bar, _) = ui.allocate_exact_size(
+                                                                Vec2::new(40.0, 4.0),
+                                                                Sense::hover(),
+                                                            );
+                                                            mini_bar(
+                                                                ui.painter(),
+                                                                bar,
+                                                                ratio,
+                                                                p.good,
+                                                                p.input_bg,
+                                                            );
+                                                            ui.label(
+                                                                RichText::new(ratio_text(ratio))
+                                                                    .font(theme::bold_font(12.0))
+                                                                    .color(p.good),
+                                                            );
+                                                        }
                                                     }
                                                     (ItemStatus::Failed, _) => {
                                                         ui.label(
@@ -1980,28 +1985,6 @@ impl App {
                             }
                         }
                     }
-
-                    // 保存状态放在固定高 16 的槽位里：文字出现/消失都不会推动下方内容，
-                    // 否则每次点按钮都会让滚动位置跟着跳
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 16.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            let (text, color) = if !self.persist_ok {
-                                (
-                                    "批处理模式 · 参数不写入配置".to_string(),
-                                    p.warn,
-                                )
-                            } else if self.settings_dirty(&s) {
-                                (String::from("参数有改动，正在自动保存…"), p.text_dim)
-                            } else {
-                                (String::new(), p.text_dim)
-                            };
-                            if !text.is_empty() {
-                                ui.label(RichText::new(text).size(11.5).color(color));
-                            }
-                        },
-                    );
 
                     ui.add_space(8.0);
                     ui.separator();
