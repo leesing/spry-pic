@@ -365,6 +365,22 @@ pub fn install_fonts(ctx: &egui::Context, choice: &str) {
         face_tweak(),
     );
 
+    // ---- 格式徽标专用：内嵌 Bookman Old Style Bold ----
+    // 和界面字体解耦：用户在设置里换字体，徽标也不变
+    {
+        let mut b = egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/BookmanOldStyle-Bold.ttf"
+        ));
+        b.tweak = face_tweak();
+        fonts
+            .font_data
+            .insert("bookman".to_owned(), std::sync::Arc::new(b));
+        fonts.families.insert(
+            egui::FontFamily::Name("bookman".into()),
+            vec!["bookman".to_owned()],
+        );
+    }
+
     // ---- 家族顺序 ----
     let mut proportional: Vec<String> = vec!["main".to_owned()];
     if cjk {

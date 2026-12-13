@@ -1441,18 +1441,12 @@ impl App {
                 let ctx = ui.ctx().clone();
                 ui.add_space(12.0);
 
-                // 两个按钮等宽、整组居中：左对齐看着像没摆正，尤其面板调宽以后。
-                // 注意 add_space 是沿布局方向加空——竖排里调用就是往下推，
-                // 必须放在 horizontal 里才是横向留白
-                const BTN_W: f32 = 104.0;
+                // 两个按钮平分整行（原来的固定 104 宽挤在中间，两边空太多）
                 const BTN_GAP: f32 = 8.0;
-                let pad = ((ui.available_width() - (BTN_W * 2.0 + BTN_GAP)) / 2.0).max(0.0);
+                let btn_w = ((ui.available_width() - BTN_GAP) / 2.0).max(90.0);
                 ui.horizontal(|ui| {
-                    if pad > 0.0 {
-                        ui.add_space(pad);
-                    }
                     ui.spacing_mut().item_spacing.x = BTN_GAP;
-                    if add_button(ui, "添加图片", BTN_W, p).clicked() {
+                    if add_button(ui, "添加图片", btn_w, p).clicked() {
                         if let Some(files) = rfd::FileDialog::new()
                             .add_filter(
                                 "图片",
@@ -1463,7 +1457,7 @@ impl App {
                             self.add_files(&ctx, files);
                         }
                     }
-                    if add_button(ui, "添加文件夹", BTN_W, p).clicked() {
+                    if add_button(ui, "添加文件夹", btn_w, p).clicked() {
                         self.add_folder(&ctx);
                     }
                 });
@@ -1527,6 +1521,11 @@ impl App {
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show_rows(ui, ROW_HEIGHT, total, |ui, range| {
+                        // 行与行之间不留缝，整块铺满
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        // 行内文字不做文本选择：否则鼠标指到文件名会变成 I 型光标，
+                        // 和整行的手型来回跳
+                        ui.style_mut().interaction.selectable_labels = false;
                         // 缩略图只给看得见的行要：90 张全解码要十几秒，而一屏只有十几行
                         for i in range.clone() {
                             let item = &mut items[i];
@@ -1551,23 +1550,27 @@ impl App {
                             );
                             let row_resp =
                                 ui.interact(row_rect, ui.scope_id().with(("row", i)), Sense::click());
+                            // 斑马纹：奇数行铺一层极淡的底，整块铺满（不缩进、不圆角）
+                            let zebra = if i % 2 == 1 {
+                                p.hover.gamma_multiply(0.30)
+                            } else {
+                                Color32::TRANSPARENT
+                            };
                             let bg = if is_sel {
                                 p.selection
                             } else if row_resp.hovered() {
                                 p.hover.gamma_multiply(0.55)
                             } else {
-                                Color32::TRANSPARENT
+                                zebra
                             };
-                            ui.painter().rect_filled(row_rect, 9.0, bg);
+                            ui.painter().rect_filled(row_rect, 0.0, bg);
                             if is_sel {
-                                // 选中行加一道强调色描边：只靠底色的话，
-                                // 深色主题下和悬停底几乎分不出来
-                                ui.painter().rect_stroke(
-                                    row_rect,
-                                    9.0,
-                                    Stroke::new(1.0, p.accent.gamma_multiply(0.45)),
-                                    StrokeKind::Inside,
+                                // 左侧 4px 主题色竖线（规范：选中 = 底色 + 左竖条）
+                                let bar = Rect::from_min_size(
+                                    row_rect.min,
+                                    Vec2::new(4.0, row_rect.height()),
                                 );
+                                ui.painter().rect_filled(bar, 0.0, p.accent);
                             }
 
                             let name = item.name.clone();
@@ -1606,14 +1609,8 @@ impl App {
                                 ItemStatus::Pending => (p.text_dim, p.input_bg, None),
                             };
                             // 徽章宽度先量出来：文件名那一列要让位，不能靠截断硬挤
-                            let badge_w = {
-                                let g = ui.painter().layout_no_wrap(
-                                    status.label().to_owned(),
-                                    theme::font(12.0),
-                                    Color32::WHITE,
-                                );
-                                g.size().x + if st_icon.is_some() { 16.0 } else { 0.0 } + 18.0
-                            };
+                            // 状态改成纯图标圆点后宽度固定
+                            let badge_w = 24.0;
                             let fmt_w = if ext.is_empty() {
                                 0.0
                             } else {
@@ -1672,7 +1669,7 @@ impl App {
                                                 if !ext.is_empty() {
                                                     format_badge(ui, &ext, p);
                                                 }
-                                                badge(ui, st_icon, status.label(), st_fg, st_bg);
+                                                status_dot(ui, st_fg, st_bg, st_icon);
                                             });
 
                                             // 第二行：所在目录，灰色小字
@@ -1824,7 +1821,11 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(16, 0)),
             )
             .show(ui, |ui| {
-                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    // 滚动条常驻：内容高度变化时不再「出现/消失」，宽度就不会跳
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, |ui| {
                     // 纵向滚动条出现后内容会宽出 8px，再留 8px 呼吸，右对齐的
                     // 下拉框才不会顶到窗口边缘
                     ui.set_max_width(ui.available_width() - 18.0);

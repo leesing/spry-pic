@@ -209,9 +209,9 @@ pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
 /// 胶囊半径取高度的一半（11），和分段控件、预设胶囊是同一套圆角语言：
 /// 之前按 6px 圆角画，在一行里和胶囊按钮并排就像两个时代的东西。
 pub fn badge(ui: &mut Ui, icon: Option<Icon>, text: &str, fg: Color32, bg: Color32) -> Response {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), theme::font(12.0), fg);
+    // 格式徽标固定用内嵌的 Bookman Old Style Bold，和界面字体设置无关
+    let face = egui::FontId::new(theme::quantize_size(12.5), egui::FontFamily::Name("bookman".into()));
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), face, fg);
     let icon_w = if icon.is_some() { 12.0 + 4.0 } else { 0.0 };
     let size = Vec2::new(galley.size().x + icon_w + 18.0, 22.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
@@ -221,6 +221,29 @@ pub fn badge(ui: &mut Ui, icon: Option<Icon>, text: &str, fg: Color32, bg: Color
 }
 
 /// 图片格式徽章：每种格式一种色，扫一眼就知道这批图里混了几种格式
+
+/// 状态圆点：纯图标，不带文字
+/// 完成 = 绿色圆 + 对号；失败 = 红圆 + 感叹；跳过 = 橙圆 + 感叹；处理中 = 主色实心点；待处理 = 空心圆
+pub fn status_dot(ui: &mut Ui, fg: Color32, bg: Color32, icon: Option<Icon>) -> Response {
+    let size = Vec2::splat(20.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let c = rect.center();
+    // 外圈：淡底 + 同色描边，浅色/深色底上都立得住
+    ui.painter().circle_filled(c, 9.5, bg);
+    ui.painter()
+        .circle_stroke(c, 9.5, Stroke::new(1.2, fg.gamma_multiply(0.85)));
+    match icon {
+        Some(ic) => {
+            let r = Rect::from_center_size(c, Vec2::splat(11.0));
+            ic.paint(ui.painter(), r, fg);
+        }
+        None => {
+            ui.painter().circle_filled(c, 3.0, fg);
+        }
+    }
+    resp
+}
+
 pub fn format_badge(ui: &mut Ui, ext: &str, p: Palette) -> Response {
     let (fg, bg) = format_colors(ext, p);
     badge(ui, None, &ext.to_uppercase(), fg, bg)
