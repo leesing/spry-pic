@@ -901,14 +901,31 @@ impl App {
                 );
                 logo(ui.painter(), icon, p.accent);
 
-                let name = ui
-                    .painter()
-                    .layout_no_wrap(String::from("SpryPic"), theme::bold_font(16.0), p.text);
+                // 英文名固定 Bookman、中文用默认字体，不跟随设置页的字体选择
+                let en = ui.painter().layout_no_wrap(
+                    String::from("SpryPic"),
+                    egui::FontId::new(
+                        theme::quantize_size(17.0),
+                        egui::FontFamily::Name("bookman".into()),
+                    ),
+                    p.text,
+                );
+                let cn = ui.painter().layout_no_wrap(
+                    String::from("·轻捷"),
+                    theme::bold_font(15.0),
+                    p.text,
+                );
                 let cy = rect.center().y;
                 let x0 = icon.right() + 11.0;
+                let ey = cy - en.size().y / 2.0;
                 ui.painter().galley(
-                    theme::snap(&ctx, Pos2::new(x0, cy - name.size().y / 2.0)),
-                    name,
+                    theme::snap(&ctx, Pos2::new(x0, ey)),
+                    en.clone(),
+                    p.text,
+                );
+                ui.painter().galley(
+                    theme::snap(&ctx, Pos2::new(x0 + en.size().x, ey)),
+                    cn,
                     p.text,
                 );
 
@@ -1521,11 +1538,15 @@ impl App {
                 let items = &mut self.items;
                 let thumbs = &self.thumbs;
 
+                // 行高和「显示几行文字」必须由同一个条件决定，否则内容会顶出行框。
+                // 宽队列：名字 + 路径 + 体积（84）；窄队列：名字 + 体积（64）
+                let show_path = ui.available_width() >= 280.0;
+                let row_h = if show_path { ROW_HEIGHT } else { 64.0 };
                 ScrollArea::vertical()
                     // 固定 id：上面的控件增减时自动 id 会变，滚动位置就丢了
                     .id_salt("queue-scroll")
                     .auto_shrink([false, false])
-                    .show_rows(ui, ROW_HEIGHT, total, |ui, range| {
+                    .show_rows(ui, row_h, total, |ui, range| {
                         // 行与行之间不留缝，整块铺满
                         ui.spacing_mut().item_spacing.y = 0.0;
                         // 行内文字不做文本选择：否则鼠标指到文件名会变成 I 型光标，
@@ -1551,7 +1572,7 @@ impl App {
                             // 之前把行点击放在最后注册，结果整行都被它吃掉，勾选框点不动。
                             let row_rect = Rect::from_min_size(
                                 ui.cursor().min,
-                                Vec2::new(ui.available_width(), ROW_HEIGHT),
+                                Vec2::new(ui.available_width(), row_h),
                             );
                             let row_resp =
                                 ui.interact(row_rect, ui.scope_id().with(("row", i)), Sense::click());
@@ -1625,7 +1646,7 @@ impl App {
                                     // 定高 + 交叉轴居中：勾选框、缩略图、三行文字
                                     // 全部按行中线摆，不会一个贴顶一个居中
                                     ui.allocate_ui_with_layout(
-                                        Vec2::new(ui.available_width(), ROW_HEIGHT - 12.0),
+                                        Vec2::new(ui.available_width(), row_h - 12.0),
                                         Layout::left_to_right(Align::Center),
                                         |ui| {
                                         check_box(ui, &mut item.checked, p);
@@ -1633,13 +1654,20 @@ impl App {
 
                                         let col_w = (ui.available_width() - BADGE_COL - 10.0).max(96.0);
                                         // 窄窗口下按可用宽度丢信息：路径 → 迷你条/百分比
-                                        let show_path = col_w >= 150.0;
-                                        let show_ratio = col_w >= 196.0;
+                                        let show_ratio = show_path && col_w >= 230.0;
+                                        // 内容高度：名字 20 + 路径(16+3) + 体积 16 + 行间距
+                                        let text_h: f32 = 20.0
+                                            + if show_path { 19.0 } else { 0.0 }
+                                            + 16.0;
+                                        let text_h = text_h.min(row_h - 12.0);
+                                        let text_top_pad =
+                                            ((row_h - 12.0 - text_h) * 0.5).max(0.0);
                                         let tc = ui.allocate_ui_with_layout(
-                                            Vec2::new(col_w, ROW_HEIGHT - 16.0),
+                                            Vec2::new(col_w, text_h),
                                             Layout::top_down(Align::Min),
                                             |ui| {
                                             ui.spacing_mut().item_spacing.y = 3.0;
+                                            ui.add_space(text_top_pad);
 
                                             // 第一行：文件名（左对齐、截断）+ 格式徽章 + 状态徽章。
                             // 宽度都先量好再摆——只靠截断硬挤会把徽章顶出面板。
@@ -1784,7 +1812,9 @@ impl App {
                             // 右侧两枚徽章直接用 painter 画：不参与布局，就不会把行撑高
                             {
                                 let bx = row_rect.right() - 8.0 - BADGE_COL;
-                                let mut by = row_rect.top() + 16.0;
+                                // 两枚徽章（21+3+21=45）整体在行高里居中
+                                let group_h = if ext.is_empty() { 21.0 } else { 45.0 };
+                                let mut by = row_rect.center().y - group_h * 0.5;
                                 if !ext.is_empty() {
                                     let r = Rect::from_min_size(
                                         Pos2::new(bx, by),
@@ -1828,6 +1858,9 @@ impl App {
                                     st_fg,
                                 );
                             }
+
+                            // 悬停整行显示完整文件名：窄窗口下名字会被截断
+                            let row_resp = row_resp.on_hover_text(name.clone());
 
                             // 整行都是「选中这张」的操作：手型；勾选框那边会把它改回箭头。
                             // 这里不再挂整行 tooltip——提示层盖到行上会和悬停互相抢，
@@ -2058,7 +2091,7 @@ impl App {
                             s.quality = if lossless { 100 } else { 90 };
                         }
                     } else {
-                        ui.horizontal(|ui| {
+                        hrow(ui, 30.0, |ui| {
                             ui.label(RichText::new("目标").size(13.0).color(p.text_dim));
                             ui.add(
                                 egui::DragValue::new(&mut s.target_kb)
@@ -2329,11 +2362,8 @@ impl App {
                     }
                     if !s.out_dir.trim().is_empty() {
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut s.out_dir)
-                                    .desired_width(ui.available_width() - 52.0),
-                            );
+                        hrow(ui, 30.0, |ui| {
+                            ui.add(line_edit(&mut s.out_dir, ui.available_width() - 54.0));
                             if ghost_button(ui, "选择", 48.0, p).clicked() {
                                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                                     s.out_dir = dir.display().to_string();
@@ -2397,23 +2427,19 @@ impl App {
                     match s.naming {
                         Naming::Keep => {
                             ui.add_space(2.0);
-                            ui.horizontal(|ui| {
+                            hrow(ui, 30.0, |ui| {
                                 ui.label(RichText::new("后缀").size(13.0).color(p.text_dim));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut s.suffix)
-                                        .desired_width(90.0)
-                                        .hint_text("_min"),
-                                );
+                                ui.add(line_edit(&mut s.suffix, 90.0).hint_text("_min"));
                                 ui.label(
                                     RichText::new(format!(
                                         "例：{}.jpg",
                                         clean_suffix(&s.suffix)
                                     ))
-                                    .size(13.0)
+                                    .size(12.0)
                                     .color(p.text_dim.gamma_multiply(0.8)),
                                 );
                             });
-                            ui.horizontal(|ui| {
+                            hrow(ui, 30.0, |ui| {
                                 ui.label(RichText::new("重名时").size(13.0).color(p.text_dim));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     egui::ComboBox::from_id_salt("conflict")
@@ -2495,7 +2521,7 @@ impl App {
                 });
                 // 用户滚动后把新位置记下来，下一帧继续钉住
                 if user_scrolling {
-                    let off = scroll_out.state.offset().y;
+                    let off = scroll_out.state.clamped_offset().y;
                     if (off - self.panel_scroll).abs() > 0.5 {
                         self.panel_scroll = off;
                     }

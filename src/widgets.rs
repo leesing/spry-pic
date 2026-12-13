@@ -246,6 +246,29 @@ pub fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, radius: f32, p: Palette)
     }
 }
 
+
+/// 定高行容器：同一行里的标签、输入框、按钮都按中心线对齐。
+/// 直接写 ui.horizontal 时 TextEdit / DragValue 内部有 margin，
+/// 文字会比旁边的 label 低一两像素——这是面板里「文字不在一条线」的根因。
+pub fn hrow(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::Vec2::new(ui.available_width(), height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            add(ui);
+        },
+    );
+}
+
+/// 单行输入框：统一内边距 + 垂直居中，和同行标签对齐
+pub fn line_edit(text: &mut String, width: f32) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text)
+        .desired_width(width)
+        .vertical_align(egui::Align::Center)
+        .margin(egui::Margin::symmetric(6, 5))
+}
+
 pub fn status_dot(ui: &mut Ui, fg: Color32, bg: Color32, icon: Option<Icon>) -> Response {
     let size = Vec2::splat(20.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
