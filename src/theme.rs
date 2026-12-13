@@ -175,19 +175,25 @@ pub fn quantize_size(size_pt: f32) -> f32 {
 #[allow(dead_code)]
 pub mod size {
     /// 提示性说明、状态描述
-    pub const HINT: f32 = 12.0;
+    /// 规范：次要文字 11（10 只用于注释级提示）
+    pub const HINT: f32 = 11.0;
     /// 字段名、参数分组标签
     pub const LABEL: f32 = 13.0;
     /// 正文
-    pub const BODY: f32 = 14.0;
+    /// 规范：正文 13
+    pub const BODY: f32 = 13.0;
     /// 按钮文字、文件名
-    pub const BUTTON: f32 = 15.0;
+    /// 规范：按钮用正文号 13
+    pub const BUTTON: f32 = 13.0;
     /// 区域标题
-    pub const TITLE: f32 = 16.0;
+    /// 规范：标题 15
+    pub const TITLE: f32 = 15.0;
     /// 对比区空状态的主提示
-    pub const HERO: f32 = 17.0;
+    /// 规范：大标题 15（不再区分 17/16 两档）
+    pub const HERO: f32 = 15.0;
     /// 「添加图片 / 添加文件夹」按钮，比普通按钮大一号
-    pub const ADD_BTN: f32 = 16.0;
+    /// 规范：添加按钮与正文同号
+    pub const ADD_BTN: f32 = 13.0;
 }
 
 /// 正文/次要文字用它取字号（自动量化到整数物理像素）

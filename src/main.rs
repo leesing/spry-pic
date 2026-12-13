@@ -44,7 +44,8 @@ use persist::{Profile, Store};
 use theme::Palette;
 use widgets::*;
 
-const ROW_HEIGHT: f32 = 76.0;
+/// 规范：行高 72（48 缩略图 + 两行文字）
+const ROW_HEIGHT: f32 = 72.0;
 
 /// 是否启用 DirectWrite 字形栅格化（见 `dwrite_raster.rs` 顶部说明）。
 ///
@@ -260,8 +261,11 @@ impl App {
                 }
                 _ => {}
             }
+            // 目录要展开成文件列表（之前只认单个文件，所以 \SpryPic.exe <目录>\ 没反应）
             let path = PathBuf::from(arg);
-            if is_supported(&path) {
+            if path.is_dir() {
+                collect_images(&path, &mut pending_args, 0);
+            } else if is_supported(&path) {
                 pending_args.push(path);
             }
         }
@@ -830,7 +834,7 @@ impl App {
     /// 拖动/双击最大化/贴边吸附都交给系统（`win.rs` 把这块命中测试成 `HTCAPTION`），
     /// 所以这里不需要自己处理鼠标拖动——除非钩子没装上，那才退回 egui 的 StartDrag。
     fn titlebar(&mut self, ui: &mut egui::Ui) {
-        const H: f32 = 46.0;
+        const H: f32 = 44.0;
         /// 三枚系统按钮的总宽（46×3），齿轮要排在它们左边
         const BUTTONS_W: f32 = 138.0;
 
