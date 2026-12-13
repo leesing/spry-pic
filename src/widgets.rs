@@ -279,6 +279,42 @@ pub fn format_desc(f: crate::model::OutFormat) -> &'static str {
     }
 }
 
+
+/// 定宽徽标：文字居中，宽度固定后同一列里的徽标边缘能对齐
+pub fn badge_sized(
+    ui: &mut Ui,
+    text: &str,
+    fg: Color32,
+    bg: Color32,
+    width: f32,
+) -> Response {
+    let size = Vec2::new(width, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, 11.0, bg);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme::font(12.0), fg);
+    centered_text(ui, rect, &galley, fg);
+    resp
+}
+
+/// 定宽格式徽标（Bookman 字面）
+pub fn format_badge_sized(ui: &mut Ui, ext: &str, width: f32, p: Palette) -> Response {
+    let (fg, bg) = format_colors(ext, p);
+    let face = egui::FontId::new(
+        theme::quantize_size(12.5),
+        egui::FontFamily::Name("bookman".into()),
+    );
+    let size = Vec2::new(width, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, 11.0, bg);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(ext.to_uppercase(), face, fg);
+    centered_text(ui, rect, &galley, fg);
+    resp
+}
+
 pub fn format_badge(ui: &mut Ui, ext: &str, p: Palette) -> Response {
     let (fg, bg) = format_colors(ext, p);
     badge(ui, None, &ext.to_uppercase(), fg, bg)
@@ -305,13 +341,13 @@ pub fn format_colors(ext: &str, p: Palette) -> (Color32, Color32) {
 }
 
 /// 小号预设胶囊：点一下直接把常用数值填进去
-pub fn preset(ui: &mut Ui, label: &str, active: bool, p: Palette) -> Response {
+pub fn preset_sized(ui: &mut Ui, label: &str, active: bool, width: f32, p: Palette) -> Response {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
         theme::font(12.0),
         p.text_dim,
     );
-    let size = Vec2::new(galley.size().x + 18.0, 26.0);
+    let size = Vec2::new(width.max(galley.size().x + 18.0).min(width), 26.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let bg = if active {
         p.accent.gamma_multiply(0.14)
@@ -350,6 +386,13 @@ pub fn preset(ui: &mut Ui, label: &str, active: bool, p: Palette) -> Response {
     }
     resp
 }
+pub fn preset(ui: &mut Ui, label: &str, active: bool, p: Palette) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::font(12.0), p.text_dim);
+    preset_sized(ui, label, active, galley.size().x + 18.0, p)
+}
+
 
 /// 分段控件：一条胶囊轨道 + 高亮当前项
 pub fn segmented<T: PartialEq + Copy>(

@@ -210,6 +210,8 @@ struct App {
     thumb_rx: Receiver<thumbs::Msg>,
     preview_worker: thumbs::PreviewWorker,
     preview_rx: Receiver<PreviewMsg>,
+    /// 参数面板的滚动位置：开关展开/收起时钉住，可见区域不跟着跳
+    panel_scroll: f32,
     /// 队列换代号：清空/重导时加一，之前排队的任务回来就对不上了
     epoch: u64,
 }
@@ -334,6 +336,7 @@ impl App {
             thumb_rx,
             preview_worker,
             preview_rx,
+            panel_scroll: 0.0,
             epoch: 0,
         };
         app.sync_theme(ctx);
@@ -1609,18 +1612,10 @@ impl App {
                                 ItemStatus::Pending => (p.text_dim, p.input_bg, None),
                             };
                             // 徽章宽度先量出来：文件名那一列要让位，不能靠截断硬挤
-                            // 状态改成纯图标圆点后宽度固定
-                            let badge_w = 24.0;
-                            let fmt_w = if ext.is_empty() {
-                                0.0
-                            } else {
-                                let g = ui.painter().layout_no_wrap(
-                                    ext.to_uppercase(),
-                                    theme::font(12.0),
-                                    Color32::WHITE,
-                                );
-                                g.size().x + 18.0
-                            };
+                            // 右侧徽章整列固定宽度：格式徽标和状态徽章都在这 62 里右对齐
+                            const BADGE_COL: f32 = 62.0;
+                            let badge_w = BADGE_COL;
+                            let fmt_w = BADGE_COL;
 
                             egui::Frame::new()
                                 .inner_margin(egui::Margin::symmetric(8, 6))
@@ -1648,7 +1643,7 @@ impl App {
                             ui.horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 6.0;
                                                 let name_w =
-                                                    (col_w - fmt_w - badge_w - 14.0).max(40.0);
+                                                    (col_w - BADGE_COL - 10.0).max(40.0);
                                                 ui.allocate_ui_with_layout(
                                                     Vec2::new(name_w, 20.0),
                                                     Layout::left_to_right(Align::Center),
@@ -1666,10 +1661,32 @@ impl App {
                                                         );
                                                     },
                                                 );
-                                                if !ext.is_empty() {
-                                                    format_badge(ui, &ext, p);
-                                                }
-                                                status_dot(ui, st_fg, st_bg, st_icon);
+                                                // 右侧竖列：上面格式徽标、下面状态徽章（文字），整列贴右
+                                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(BADGE_COL, ROW_HEIGHT - 22.0),
+                                                    Layout::top_down(Align::Max),
+                                                    |ui| {
+                                                        ui.add_space(1.0);
+                                                        if !ext.is_empty() {
+                                                            format_badge_sized(
+                                                                ui,
+                                                                &ext,
+                                                                BADGE_COL,
+                                                                p,
+                                                            );
+                                                        }
+                                                        ui.add_space(3.0);
+                                                        badge_sized(
+                                                            ui,
+                                                            status.label(),
+                                                            st_fg,
+                                                            st_bg,
+                                                            BADGE_COL,
+                                                        );
+                                                    },
+                                                );
+                                                });
                                             });
 
                                             // 第二行：所在目录，灰色小字
@@ -1821,10 +1838,12 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(16, 0)),
             )
             .show(ui, |ui| {
-                ScrollArea::vertical()
+                let scroll_out = ScrollArea::vertical()
                     .auto_shrink([false, false])
                     // 滚动条常驻：内容高度变化时不再「出现/消失」，宽度就不会跳
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    // 钉住滚动位置：开关展开让内容变高时，视口不跟着位移
+                    .vertical_scroll_offset(self.panel_scroll)
                     .show(ui, |ui| {
                     // 纵向滚动条出现后内容会宽出 8px，再留 8px 呼吸，右对齐的
                     // 下拉框才不会顶到窗口边缘
@@ -1993,15 +2012,16 @@ impl App {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
+                            let pill_w = ((ui.available_width() - 4.0 * 6.0) / 5.0).max(48.0);
                             for (label, v) in [
-                                ("极小 45", 45u8),
-                                ("轻盈 68", 68),
-                                ("均衡 78", 78),
-                                ("高清 90", 90),
-                                ("近无损 100", 100),
+                                ("45", 45u8),
+                                ("68", 68),
+                                ("78", 78),
+                                ("90", 90),
+                                ("100", 100),
                             ] {
                                 let active = (s.quality as i16 - v as i16).abs() <= 3;
-                                if preset(ui, label, active, p).clicked() {
+                                if preset_sized(ui, label, active, pill_w, p).clicked() {
                                     s.quality = v;
                                 }
                             }
@@ -2009,20 +2029,16 @@ impl App {
 
                         // 无损编码：等价于质量拉满（PNG 走可逆的最优压缩）
                         ui.add_space(6.0);
-                        let mut lossless = s.quality >= 100;
-                        let resp = switch(ui, "无损编码", &mut lossless, p);
-                        if resp.changed() {
+                        let before = s.quality >= 100;
+                        let mut lossless = before;
+                        switch(ui, "无损编码", &mut lossless, p).on_hover_text(if png_out {
+                            "PNG：只做可逆压缩，像素一个都不动"
+                        } else {
+                            "仅 PNG / WebP 真正无损；JPEG 下等于质量 100"
+                        });
+                        if lossless != before {
                             s.quality = if lossless { 100 } else { 90 };
                         }
-                        ui.label(
-                            RichText::new(if png_out {
-                                "PNG：只做可逆压缩，像素一个都不动"
-                            } else {
-                                "仅 PNG / WebP 真正无损；JPEG 下等于质量 100"
-                            })
-                            .size(11.0)
-                            .color(p.text_dim),
-                        );
                     } else {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("目标").size(13.0).color(p.text_dim));
@@ -2051,13 +2067,9 @@ impl App {
                             for f in OutFormat::ALL {
                                 ui.selectable_value(&mut s.format, f, f.label());
                             }
-                        });
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format_desc(s.format))
-                            .size(11.0)
-                            .color(p.text_dim),
-                    );
+                        })
+                        .response
+                        .on_hover_text(format_desc(s.format));
 
                     ui.add_space(8.0);
                     ui.separator();
@@ -2069,195 +2081,212 @@ impl App {
                         if s.resize_on { "尺寸调整" } else { "尺寸调整 · 未启用" },
                         p,
                     );
-                    switch(ui, "调整图片尺寸", &mut s.resize_on, p)
-                        .on_hover_text("按像素 / 百分比 / 长边统一缩放，比例不变");
-                    ui.add_enabled_ui(s.resize_on, |ui| {
-                        switch(ui, "不放大", &mut s.no_upscale, p)
-                            .on_hover_text("目标比原图大时整张保持原样，不会只放大某一边");
-                    });
+                    switch(ui, "调整图片尺寸", &mut s.resize_on, p);
 
                     if s.resize_on {
-                        if let Some(v) = segmented(
-                            ui,
-                            s.resize_mode,
-                            &[
-                                (ResizeMode::Pixels, "按像素"),
-                                (ResizeMode::Percent, "百分比"),
-                                (ResizeMode::LongEdge, "按长边"),
-                            ],
-                            p,
-                        ) {
-                            s.resize_mode = v;
+                        // 五种缩放方式收进一个下拉，避免两排胶囊把面板撑得很高
+                        #[derive(Clone, Copy, PartialEq, Eq)]
+                        enum SizeMode {
+                            Percent,
+                            LongEdge,
+                            Width,
+                            Height,
+                            Exact,
                         }
-
-                        match s.resize_mode {
-                            ResizeMode::Pixels => {
-                                if let Some(v) = segmented(
-                                    ui,
-                                    s.px_mode,
-                                    &[
-                                        (PxMode::Contain, "框内适配"),
-                                        (PxMode::Width, "统一宽度"),
-                                        (PxMode::Height, "统一高度"),
-                                        (PxMode::Exact, "精确宽高"),
-                                    ],
-                                    p,
-                                ) {
-                                    s.px_mode = v;
+                        let cur = match (s.resize_mode, s.px_mode) {
+                            (ResizeMode::Percent, _) => SizeMode::Percent,
+                            (ResizeMode::LongEdge, _) => SizeMode::LongEdge,
+                            (ResizeMode::Pixels, PxMode::Width) => SizeMode::Width,
+                            (ResizeMode::Pixels, PxMode::Height) => SizeMode::Height,
+                            _ => SizeMode::Exact,
+                        };
+                        let label_of = |m: SizeMode| match m {
+                            SizeMode::Percent => "按百分比",
+                            SizeMode::LongEdge => "按最长边",
+                            SizeMode::Width => "指定宽度",
+                            SizeMode::Height => "指定高度",
+                            SizeMode::Exact => "自定义宽 × 高",
+                        };
+                        let mut pick = cur;
+                        egui::ComboBox::from_id_salt("size-mode")
+                            .selected_text(label_of(cur))
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for m in [
+                                    SizeMode::Percent,
+                                    SizeMode::LongEdge,
+                                    SizeMode::Width,
+                                    SizeMode::Height,
+                                    SizeMode::Exact,
+                                ] {
+                                    ui.selectable_value(&mut pick, m, label_of(m));
                                 }
-                                ui.label(
-                                    RichText::new(s.px_mode.hint())
-                                        .size(13.0)
-                                        .color(p.text_dim),
-                                );
+                            });
+                        if pick != cur {
+                            match pick {
+                                SizeMode::Percent => s.resize_mode = ResizeMode::Percent,
+                                SizeMode::LongEdge => s.resize_mode = ResizeMode::LongEdge,
+                                SizeMode::Width => {
+                                    s.resize_mode = ResizeMode::Pixels;
+                                    s.px_mode = PxMode::Width;
+                                }
+                                SizeMode::Height => {
+                                    s.resize_mode = ResizeMode::Pixels;
+                                    s.px_mode = PxMode::Height;
+                                }
+                                SizeMode::Exact => {
+                                    s.resize_mode = ResizeMode::Pixels;
+                                    s.px_mode = PxMode::Exact;
+                                }
+                            }
+                        }
 
+                        ui.add_space(6.0);
+                        // 数值行：统一成「输入框 + 单位」的样子
+                        match cur {
+                            SizeMode::Percent => {
+                                capsule_slider(ui, "缩放比例", &mut s.percent, 5..=200, " %", p);
+                            }
+                            SizeMode::LongEdge => {
                                 ui.horizontal(|ui| {
-                                    ui.add_enabled_ui(s.px_mode.uses_width(), |ui| {
-                                        ui.label(RichText::new("宽").size(13.0).color(p.text_dim));
-                                        ui.add(
-                                            egui::DragValue::new(&mut s.width)
-                                                .range(16..=20000)
-                                                .speed(4.0)
-                                                .suffix(" px"),
-                                        );
-                                    });
-                                    ui.add_space(4.0);
-                                    if s.px_mode.uses_height() {
-                                        ui.label(RichText::new("高").size(13.0).color(p.text_dim));
-                                        ui.add(
-                                            egui::DragValue::new(&mut s.height)
-                                                .range(16..=20000)
-                                                .speed(4.0)
-                                                .suffix(" px"),
-                                        );
-                                    } else {
-                                        ui.label(
-                                            RichText::new("高 自动")
-                                                .size(13.0)
-                                                .color(p.text_dim),
-                                        );
-                                    }
-                                });
-
-                                // 常用数值，省得每次拖拉填
-                                ui.horizontal(|ui| {
-                                    for v in [1280u32, 1920, 2560, 3840] {
-                                        let active = match s.px_mode {
-                                            PxMode::Contain => s.width == v && s.height == v,
-                                            PxMode::Height => s.height == v,
-                                            _ => s.width == v,
-                                        };
-                                        if preset(ui, &v.to_string(), active, p).clicked() {
-                                            match s.px_mode {
-                                                PxMode::Contain => {
-                                                    s.width = v;
-                                                    s.height = v;
-                                                }
-                                                PxMode::Height => s.height = v,
-                                                _ => s.width = v,
-                                            }
-                                        }
-                                    }
+                                    ui.add(
+                                        egui::DragValue::new(&mut s.long_edge)
+                                            .range(16..=20000)
+                                            .speed(4.0),
+                                    );
+                                    ui.label(
+                                        RichText::new("px 最长边").size(12.0).color(p.text_dim),
+                                    );
                                 });
                             }
-                            ResizeMode::Percent => {
-                                capsule_slider(
-                                    ui,
-                                    "缩放比例",
-                                    &mut s.percent,
-                                    5..=200,
-                                    " %",
-                                    p,
-                                );
+                            SizeMode::Width => {
                                 ui.horizontal(|ui| {
-                                    for v in [25u32, 50, 75] {
-                                        if preset(ui, &format!("{}%", v), s.percent == v, p)
-                                            .clicked()
-                                        {
-                                            s.percent = v;
-                                        }
-                                    }
+                                    ui.add(
+                                        egui::DragValue::new(&mut s.width)
+                                            .range(16..=20000)
+                                            .speed(4.0),
+                                    );
+                                    ui.label(RichText::new("px 宽").size(12.0).color(p.text_dim));
                                 });
                             }
-                            ResizeMode::LongEdge => {
-                                ui.add(
-                                    egui::DragValue::new(&mut s.long_edge)
-                                        .range(16..=20000)
-                                        .speed(4.0)
-                                        .suffix(" px")
-                                        .prefix("长边 "),
-                                );
+                            SizeMode::Height => {
                                 ui.horizontal(|ui| {
-                                    for v in [720u32, 1080, 1440, 2160, 2560] {
-                                        if preset(ui, &v.to_string(), s.long_edge == v, p).clicked()
-                                        {
-                                            s.long_edge = v;
-                                        }
-                                    }
+                                    ui.add(
+                                        egui::DragValue::new(&mut s.height)
+                                            .range(16..=20000)
+                                            .speed(4.0),
+                                    );
+                                    ui.label(RichText::new("px 高").size(12.0).color(p.text_dim));
+                                });
+                            }
+                            SizeMode::Exact => {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.add(
+                                        egui::DragValue::new(&mut s.width)
+                                            .range(16..=20000)
+                                            .speed(4.0),
+                                    );
+                                    ui.label(RichText::new("宽").size(12.0).color(p.text_dim));
+                                    ui.label(RichText::new("×").size(12.0).color(p.text_dim));
+                                    ui.add(
+                                        egui::DragValue::new(&mut s.height)
+                                            .range(16..=20000)
+                                            .speed(4.0),
+                                    );
+                                    ui.label(RichText::new("高").size(12.0).color(p.text_dim));
                                 });
                             }
                         }
 
-                        switch(ui, "缩小后轻锐化", &mut s.sharpen, p)
-                            .on_hover_text("重采样会让细节发软，缩小时补一点锐度；放大的图不加");
+                        // 常用值
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if cur == SizeMode::Percent {
+                                for v in [25u32, 50, 75] {
+                                    if preset(ui, &format!("{}%", v), s.percent == v, p).clicked() {
+                                        s.percent = v;
+                                    }
+                                }
+                            } else if cur == SizeMode::LongEdge {
+                                for v in [720u32, 1080, 1440, 2160, 2560] {
+                                    if preset(ui, &v.to_string(), s.long_edge == v, p).clicked() {
+                                        s.long_edge = v;
+                                    }
+                                }
+                            } else if cur == SizeMode::Exact {
+                                // 说明放到「锁定宽高比例」的 tooltip 里
+                            } else {
+                                for v in [1280u32, 1920, 2560, 3840] {
+                                    let active = if cur == SizeMode::Height {
+                                        s.height == v
+                                    } else {
+                                        s.width == v
+                                    };
+                                    if preset(ui, &v.to_string(), active, p).clicked() {
+                                        if cur == SizeMode::Height {
+                                            s.height = v;
+                                        } else {
+                                            s.width = v;
+                                        }
+                                    }
+                                }
+                            }
+                        });
 
+                        // 锁定宽高比例：自定义宽高时决定「等比放入」还是「精确拉伸」
+                        ui.add_space(4.0);
+                        if cur == SizeMode::Exact {
+                            let mut lock = s.px_mode == PxMode::Contain;
+                            if switch(ui, "锁定宽高比例", &mut lock, p)
+                                .on_hover_text("等比缩放并完整放入框内")
+                                .clicked()
+                            {
+                                s.px_mode = if lock { PxMode::Contain } else { PxMode::Exact };
+                            }
+                        }
+
+                        ui.add_space(2.0);
+                        switch(ui, "不放大图片", &mut s.no_upscale, p)
+                            .on_hover_text("原图小于目标尺寸时保持原样");
+
+                        ui.add_space(2.0);
                         // 换算预览：用选中图算，队列其它图按各自比例
                         match self.items.get(self.selected).and_then(|i| i.dims) {
                             Some((w, h)) => match target_dims(&s, w, h) {
                                 Some(d) if d.changed_from(w, h) => {
                                     ui.label(
                                         RichText::new(format!(
-                                            "{}×{} → {}×{}  ·  像素 {:.0}%",
-                                            w,
-                                            h,
-                                            d.w,
-                                            d.h,
-                                            d.pixel_ratio(w, h)
+                                            "{}×{} → {}×{}",
+                                            w, h, d.w, d.h
                                         ))
-                                        .size(13.0)
+                                        .size(11.0)
                                         .color(p.text_dim),
                                     );
                                 }
                                 Some(d) => {
-                                    ui.label(
-                                        RichText::new(format!("{}×{} → 不变", w, h))
-                                            .size(13.0)
-                                            .color(p.text_dim),
-                                    );
+                                    let mut line = format!("{}×{} → 不变", w, h);
                                     if d.kept_original {
-                                        ui.label(
-                                            RichText::new("原图比目标小，已保持原样")
-                                                .size(13.0)
-                                                .color(p.warn),
-                                        );
+                                        line.push_str("（原图更小，保持原样）");
                                     }
+                                    ui.label(RichText::new(line).size(11.0).color(p.text_dim));
                                 }
                                 None => {}
                             },
-                            None => {
-                                ui.label(
-                                    RichText::new("选中一张图片就能看到换算结果")
-                                        .size(13.0)
-                                        .color(p.text_dim),
-                                );
-                            }
+                            None => {}
                         }
-
-                        // 整批统计：批量处理最怕「设了半天其实没生效」
+                        // 整批统计
                         let (scaled, same, kept) = self.resize_stats(&s);
                         if scaled + same > 0 {
                             let mut line = format!("队列 {} 张会缩放", scaled);
                             if same > 0 {
                                 line.push_str(&format!("，{} 张已是目标尺寸", same));
                             }
-                            ui.label(RichText::new(line).size(13.0).color(p.text_dim));
                             if kept > 0 {
-                                ui.label(
-                                    RichText::new(format!("{} 张小于目标，将保持原样", kept))
-                                        .size(13.0)
-                                        .color(p.warn),
-                                );
+                                line.push_str(&format!("，{} 张保持原样", kept));
                             }
+                            ui.label(RichText::new(line).size(11.0).color(p.text_dim));
                         }
                     }
 
@@ -2446,6 +2475,11 @@ impl App {
 
                     ui.add_space(16.0);
                 });
+                // 用户滚动后把新位置记下来，下一帧继续钉住
+                let off = scroll_out.state.offset().y;
+                if (off - self.panel_scroll).abs() > 0.5 {
+                    self.panel_scroll = off;
+                }
             });
 
         self.settings = s;
