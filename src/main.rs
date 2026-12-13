@@ -1426,14 +1426,16 @@ impl App {
     }
     fn queue_panel(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
+        // 按 gpui 版的比例：队列 22%（300~460），预览自适应，参数 24%（300~420）
+        let win_w = ui.max_rect().width();
+        let queue_w = (win_w * 0.22).clamp(300.0, 460.0);
         egui::Panel::left("queue")
-            .resizable(true)
-            .default_size(364.0)
-            .size_range(300.0..=560.0)
+            .resizable(false)
+            .exact_size(queue_w)
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
+                    .inner_margin(egui::Margin::symmetric(16, 0)),
             )
             .show(ui, |ui| {
                 let ctx = ui.ctx().clone();
@@ -1810,13 +1812,16 @@ impl App {
         let mut delete_preset: Option<String> = None;
         let mut reset_defaults = false;
 
+        // 参数栏 24%（300~420），窗口变窄时优先让预览区保住宽度
+        let win_w = ui.max_rect().width();
+        let settings_w = (win_w * 0.24).clamp(300.0, 420.0);
         egui::Panel::right("settings")
             .resizable(false)
-            .exact_size(308.0)
+            .exact_size(settings_w)
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
+                    .inner_margin(egui::Margin::symmetric(16, 0)),
             )
             .show(ui, |ui| {
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {

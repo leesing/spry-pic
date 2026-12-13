@@ -8,6 +8,10 @@ use eframe::egui::{
     TextureHandle, Ui, Vec2,
 };
 
+// ---------------- 控件尺寸令牌（见 docs/UI-SPEC.md）----------------
+const H_CONTROL: f32 = 32.0;
+const H_CONTROL_SM: f32 = 28.0;
+
 use crate::icons::Icon;
 use crate::theme::{self, Palette};
 
@@ -74,7 +78,7 @@ pub fn primary_button_icon(
     p: Palette,
     enabled: bool,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, H_CONTROL), Sense::click());
     let bg = if !enabled {
         p.input_bg
     } else if resp.is_pointer_button_down_on() {
@@ -112,7 +116,7 @@ pub fn outline_button(
     width: f32,
     p: Palette,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, H_CONTROL), Sense::click());
     let bg = if resp.is_pointer_button_down_on() {
         p.active
     } else if resp.hovered() {
@@ -150,7 +154,7 @@ pub fn outline_button(
 /// 加号用矢量图标而不是并进文字（"+ 加片"）：加号在字体里的粗细和位置
 /// 跟字号走，和旁边两个按钮的图标对不齐。
 pub fn add_button(ui: &mut Ui, label: &str, width: f32, p: Palette) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, H_CONTROL), Sense::click());
     let bg = if resp.is_pointer_button_down_on() {
         p.accent.gamma_multiply(0.28)
     } else if resp.hovered() {
@@ -795,27 +799,35 @@ pub fn compare_view(
             );
 
             // 分割线 + 手柄
-            ui.painter()
-                .vline(x, img_rect.y_range(), Stroke::new(1.5, Color32::WHITE));
-            ui.painter()
-                .circle_filled(Pos2::new(x, img_rect.center().y), 13.0, Color32::WHITE);
-            ui.painter().circle_stroke(
-                Pos2::new(x, img_rect.center().y),
-                13.0,
-                Stroke::new(1.0, p.stroke),
-            );
-            // 手柄上的左右箭头
             let c = Pos2::new(x, img_rect.center().y);
-            for dx in [-6.0, 6.0] {
-                let dir = if dx < 0.0 { -1.0 } else { 1.0 };
-                ui.painter().line_segment(
-                    [Pos2::new(c.x + dx - 2.5 * dir, c.y - 3.5), Pos2::new(c.x + dx + 1.5 * dir, c.y)],
-                    Stroke::new(1.4, p.panel_alt),
-                );
-                ui.painter().line_segment(
-                    [Pos2::new(c.x + dx + 1.5 * dir, c.y), Pos2::new(c.x + dx - 2.5 * dir, c.y + 3.5)],
-                    Stroke::new(1.4, p.panel_alt),
-                );
+            // 线：白色主线 + 两侧深色描边，白底和深底都看得见
+            ui.painter()
+                .vline(x, img_rect.y_range(), Stroke::new(2.0, Color32::from_black_alpha(70)));
+            ui.painter()
+                .vline(x, img_rect.y_range(), Stroke::new(1.2, Color32::WHITE));
+
+            // 手柄：先画一圈外阴影（低透明度多层，自带羽化感），再白底 + 深色描边
+            for (r, a) in [(18.0, 12u8), (16.0, 20), (15.0, 34)] {
+                ui.painter()
+                    .circle_filled(c, r, Color32::from_black_alpha(a));
+            }
+            ui.painter().circle_filled(c, 14.0, Color32::WHITE);
+            // 主描边用深色而非浅灰：白底上也清楚
+            ui.painter()
+                .circle_stroke(c, 14.0, Stroke::new(1.6, Color32::from_black_alpha(150)));
+            ui.painter()
+                .circle_stroke(c, 12.6, Stroke::new(1.0, Color32::from_black_alpha(28)));
+            // 手柄上的左右箭头：深色实心三角，比细线看得清
+            let arrow = Color32::from_black_alpha(190);
+            for dir in [-1.0f32, 1.0] {
+                let tip = Pos2::new(c.x + 7.0 * dir, c.y);
+                let back = Pos2::new(c.x + 2.0 * dir, c.y - 4.5);
+                let back2 = Pos2::new(c.x + 2.0 * dir, c.y + 4.5);
+                ui.painter().add(egui::Shape::convex_polygon(
+                    vec![tip, back, back2],
+                    arrow,
+                    Stroke::NONE,
+                ));
             }
 
             if resp.hovered() || resp.dragged() {
