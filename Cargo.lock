@@ -2628,7 +2628,7 @@ dependencies = [
 
 [[package]]
 name = "sprypic"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "eframe",
  "epaint",

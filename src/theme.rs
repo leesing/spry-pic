@@ -394,6 +394,13 @@ pub fn install_fonts(ctx: &egui::Context, choice: &str) {
         .families
         .insert(FontFamily::Proportional, proportional.clone());
 
+    // 纯拉丁家族：只含主字体（西文），给数字/尺寸这类内容用。
+    // 中文家族带了字形缩放和基线微调，混排数字时会显得偏大偏下。
+    fonts.families.insert(
+        FontFamily::Name("latin".into()),
+        vec!["main".to_owned()],
+    );
+
     let mut mono: Vec<String> = vec!["Hack".to_owned(), "main".to_owned()];
     if cjk {
         mono.push("cjk".to_owned());

@@ -48,6 +48,22 @@ fn icon_text(
     fg: Color32,
     dy: f32,
 ) {
+    icon_text_off(ui, rect, icon, galley, icon_size, gap, fg, dy, 0.0)
+}
+
+/// 同上，但图标可以再单独上下偏移：不同字形的光学中心不一样
+#[allow(clippy::too_many_arguments)]
+fn icon_text_off(
+    ui: &Ui,
+    rect: Rect,
+    icon: Option<Icon>,
+    galley: &std::sync::Arc<egui::Galley>,
+    icon_size: f32,
+    gap: f32,
+    fg: Color32,
+    dy: f32,
+    icon_dy: f32,
+) {
     let icon_w = if icon.is_some() { icon_size + gap } else { 0.0 };
     let total = icon_w + galley.size().x;
     let x0 = rect.center().x - total / 2.0;
@@ -55,7 +71,7 @@ fn icon_text(
     if let Some(ic) = icon {
         ic.paint_centered(
             ui.painter(),
-            Pos2::new(x0 + icon_size / 2.0, cy),
+            Pos2::new(x0 + icon_size / 2.0, cy + icon_dy),
             icon_size,
             fg,
         );
@@ -183,7 +199,18 @@ pub fn add_button(ui: &mut Ui, label: &str, width: f32, p: Palette) -> Response 
         .layout_no_wrap(label.to_owned(), theme::bold_font(14.0), p.accent);
     // 文字整体上移 1px：36 高的按钮里字形盒的下沿偏低（中文字形没有下伸部，
     // 按盒子居中就会看着往下坐），提一点视觉上才在正中
-    icon_text(ui, rect, Some(Icon::Plus), &galley, 13.0, 6.0, p.accent, -1.0);
+    // 加号的光学中心比文字高，往下压 2px 才和文字在一条线
+    icon_text_off(
+        ui,
+        rect,
+        Some(Icon::Plus),
+        &galley,
+        13.0,
+        6.0,
+        p.accent,
+        -1.0,
+        2.0,
+    );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -209,6 +236,26 @@ pub fn ghost_button(ui: &mut Ui, label: &str, width: f32, p: Palette) -> Respons
 }
 
 /// 文本胶囊（无图标）
+
+/// 拉丁字体（不含中文面）：数字、尺寸、百分比这类内容用它更整齐
+pub fn latin_font(size: f32) -> egui::FontId {
+    egui::FontId::new(
+        crate::theme::quantize_size(size),
+        egui::FontFamily::Name("latin".into()),
+    )
+}
+
+
+/// 胶囊标签（拉丁字体）：预览标题里的尺寸、分割百分比用它
+pub fn chip_latin(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), latin_font(12.0), fg);
+    let size = Vec2::new(galley.size().x + 18.0, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, 11.0, bg);
+    centered_text(ui, rect, &galley, fg);
+    resp
+}
+
 pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
     badge(ui, None, text, fg, bg)
 }

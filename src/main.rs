@@ -1346,7 +1346,7 @@ impl App {
                 );
 
                 let head = Rect::from_min_size(full.min, Vec2::new(w, 44.0));
-                dialog_header(ui, head, "关于 SpryPic", p, &mut close);
+                dialog_header(ui, head, "关于 SpryPic · 轻捷", p, &mut close);
 
                 let body = Rect::from_min_max(Pos2::new(full.left(), head.bottom()), full.max);
                 ui.scope_builder(
@@ -1359,7 +1359,7 @@ impl App {
                             ui.add_space(54.0);
                             ui.vertical(|ui| {
                                 ui.label(
-                                    RichText::new("SpryPic")
+                                    RichText::new("SpryPic · 轻捷")
                                         .font(theme::bold_font(18.0))
                                         .color(p.text),
                                 );
@@ -1703,7 +1703,8 @@ impl App {
                                         } else {
                                             (
                                                 (44.0 - SUM2).max(4.0),
-                                                ((avail_h - 44.0) * 0.5).max(2.0),
+                                                // 两行时实测整体偏下，统一上提 4px
+                                                ((avail_h - 44.0) * 0.5 - 4.0).max(1.0),
                                             )
                                         };
                                         let text_h: f32 = if show_path { avail_h } else { 44.0 };
@@ -3009,7 +3010,7 @@ impl App {
 
                     ui.label(RichText::new(name).font(theme::bold_font(15.0)).color(p.text));
                     if let Some((w, h)) = dims {
-                        chip(ui, &format!("{}×{}", w, h), p.text_dim, p.input_bg);
+                        chip_latin(ui, &format!("{}×{}", w, h), p.text_dim, p.input_bg);
                     }
                     // 窄窗口下挤出空间给文件名和「分割 50%」，格式徽标就不画了
                     if fmt != "—" && ui.available_width() > 300.0 {
@@ -3017,7 +3018,7 @@ impl App {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        chip(
+                        chip_latin(
                             ui,
                             &format!("分割 {:.0}%", self.split * 100.0),
                             p.text_dim,
