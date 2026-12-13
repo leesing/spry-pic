@@ -2883,7 +2883,8 @@ impl App {
                     if let Some((w, h)) = dims {
                         chip(ui, &format!("{}×{}", w, h), p.text_dim, p.input_bg);
                     }
-                    if fmt != "—" {
+                    // 窄窗口下挤出空间给文件名和「分割 50%」，格式徽标就不画了
+                    if fmt != "—" && ui.available_width() > 300.0 {
                         format_badge(ui, &fmt, p);
                     }
 
@@ -2986,10 +2987,13 @@ impl App {
                         }
                     }
 
+                    // 窄窗口下左侧指标已经把整行占满，右侧提示直接不画，避免两段文字叠在一起
+                    let wide_enough = ui.available_width() > 460.0;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let hint = match note {
                             Some(n) => n,
-                            None => String::from("拖动中间分割线对比压缩前后"),
+                            None if wide_enough => String::from("拖动中间分割线对比压缩前后"),
+                            None => String::new(),
                         };
                         ui.label(
                             RichText::new(hint)

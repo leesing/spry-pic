@@ -11,6 +11,13 @@ use eframe::egui::{
 // ---------------- 控件尺寸令牌（见 docs/UI-SPEC.md）----------------
 const H_CONTROL: f32 = 32.0;
 const H_CONTROL_SM: f32 = 28.0;
+pub const SP1: f32 = 4.0;
+pub const SP2: f32 = 8.0;
+pub const SP3: f32 = 12.0;
+pub const SP4: f32 = 16.0;
+pub const R_SM: f32 = 6.0;
+pub const R_MD: f32 = 8.0;
+pub const R_LG: f32 = 12.0;
 
 use crate::icons::Icon;
 use crate::theme::{self, Palette};
@@ -146,6 +153,7 @@ pub fn outline_button(
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    focus_ring(ui, &resp, rect, RADIUS, p);
     resp
 }
 
@@ -179,6 +187,7 @@ pub fn add_button(ui: &mut Ui, label: &str, width: f32, p: Palette) -> Response 
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    focus_ring(ui, &resp, rect, RADIUS, p);
     resp
 }
 
@@ -224,6 +233,19 @@ pub fn badge(ui: &mut Ui, icon: Option<Icon>, text: &str, fg: Color32, bg: Color
 
 /// 状态圆点：纯图标，不带文字
 /// 完成 = 绿色圆 + 对号；失败 = 红圆 + 感叹；跳过 = 橙圆 + 感叹；处理中 = 主色实心点；待处理 = 空心圆
+
+/// 键盘焦点环：2px 主题色描边，画在控件外侧
+pub fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, radius: f32, p: Palette) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.5),
+            radius,
+            Stroke::new(2.0, p.accent.gamma_multiply(0.9)),
+            StrokeKind::Outside,
+        );
+    }
+}
+
 pub fn status_dot(ui: &mut Ui, fg: Color32, bg: Color32, icon: Option<Icon>) -> Response {
     let size = Vec2::splat(20.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
@@ -876,26 +898,42 @@ pub fn compare_view(
             }
         }
         _ => {
-            // 空状态：虚线感提示框 + 文案
-            let hint = Rect::from_center_size(rect.center(), Vec2::new(380.0, 150.0));
+            // 空状态：提示框宽度跟着面板走，文字按实际行高排（窄窗口下不再重叠）
+            let box_w = (rect.width() - 32.0).clamp(180.0, 380.0);
+            let box_h = (rect.height() - 24.0).clamp(96.0, 150.0);
+            let hint = Rect::from_center_size(rect.center(), Vec2::new(box_w, box_h));
             ui.painter().rect_stroke(
                 hint,
-                12.0,
+                R_LG,
                 Stroke::new(1.0, p.stroke),
                 StrokeKind::Inside,
             );
-            ui.painter().text(
-                rect.center() - Vec2::new(0.0, 10.0),
-                Align2::CENTER_CENTER,
-                "把图片拖进来，或从左侧选择一项",
-                theme::font(16.0),
+            let text_w = (box_w - 32.0).max(120.0);
+            let l1 = ui.painter().layout(
+                String::from("把图片拖进来，或从左侧选择一项"),
+                theme::font(15.0),
+                p.text_dim,
+                text_w,
+            );
+            let l2 = ui.painter().layout(
+                String::from("支持 JPG / PNG / WebP / GIF / BMP / TIFF"),
+                theme::font(12.5),
+                p.text_dim.gamma_multiply(0.8),
+                text_w,
+            );
+            let gap = SP2;
+            let (h1, w1) = (l1.size().y, l1.size().x);
+            let (h2, w2) = (l2.size().y, l2.size().x);
+            let total = h1 + gap + h2;
+            let top = rect.center().y - total * 0.5;
+            ui.painter().galley(
+                Pos2::new(rect.center().x - w1 * 0.5, top),
+                l1,
                 p.text_dim,
             );
-            ui.painter().text(
-                rect.center() + Vec2::new(0.0, 14.0),
-                Align2::CENTER_CENTER,
-                "支持 JPG / PNG / WebP / GIF / BMP / TIFF",
-                theme::font(14.0),
+            ui.painter().galley(
+                Pos2::new(rect.center().x - w2 * 0.5, top + h1 + gap),
+                l2,
                 p.text_dim.gamma_multiply(0.8),
             );
         }
