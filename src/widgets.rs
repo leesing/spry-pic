@@ -302,7 +302,7 @@ pub fn badge_sized(
 pub fn format_badge_sized(ui: &mut Ui, ext: &str, width: f32, p: Palette) -> Response {
     let (fg, bg) = format_colors(ext, p);
     let face = egui::FontId::new(
-        theme::quantize_size(12.5),
+        theme::quantize_size(11.0),
         egui::FontFamily::Name("bookman".into()),
     );
     let size = Vec2::new(width, 22.0);

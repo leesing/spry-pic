@@ -45,7 +45,7 @@ use theme::Palette;
 use widgets::*;
 
 /// 规范：行高 72（48 缩略图 + 两行文字）
-const ROW_HEIGHT: f32 = 72.0;
+const ROW_HEIGHT: f32 = 84.0;
 
 /// 是否启用 DirectWrite 字形栅格化（见 `dwrite_raster.rs` 顶部说明）。
 ///
@@ -1838,6 +1838,11 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(16, 0)),
             )
             .show(ui, |ui| {
+                // 只有用户自己在滚/在拖时才记录位置：否则内容变矮时 egui 把
+                // offset 夹到 0，我们照着存就会「一开关就跳回顶部」
+                let user_scrolling = ui.ctx().input(|i| {
+                    i.smooth_scroll_delta != egui::Vec2::ZERO || i.pointer.any_down()
+                });
                 let scroll_out = ScrollArea::vertical()
                     .auto_shrink([false, false])
                     // 滚动条常驻：内容高度变化时不再「出现/消失」，宽度就不会跳
@@ -2476,9 +2481,11 @@ impl App {
                     ui.add_space(16.0);
                 });
                 // 用户滚动后把新位置记下来，下一帧继续钉住
-                let off = scroll_out.state.offset().y;
-                if (off - self.panel_scroll).abs() > 0.5 {
-                    self.panel_scroll = off;
+                if user_scrolling {
+                    let off = scroll_out.state.offset().y;
+                    if (off - self.panel_scroll).abs() > 0.5 {
+                        self.panel_scroll = off;
+                    }
                 }
             });
 
