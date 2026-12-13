@@ -48,6 +48,8 @@ pub enum Icon {
     Image,
     /// ⓘ 说明
     Info,
+    /// 齿轮（线性和 Info 同一套笔画）
+    Settings,
     /// ☀ 浅色
     Sun,
     /// ☾ 深色
@@ -230,6 +232,21 @@ impl Icon {
                 ));
             }
             // 带圈的 i
+            // 齿轮：一个圆环 + 八根短齿，线宽和 Info 一致
+            Self::Settings => {
+                painter.circle_stroke(c, 3.4 * g, st);
+                for i in 0..8 {
+                    let a = std::f32::consts::TAU * i as f32 / 8.0 + 0.3927;
+                    let (si, co) = a.sin_cos();
+                    painter.add(Shape::line_segment(
+                        [
+                            at(8.0 + co * 4.9, 8.0 + si * 4.9),
+                            at(8.0 + co * 6.4, 8.0 + si * 6.4),
+                        ],
+                        thick,
+                    ));
+                }
+            }
             Self::Info => {
                 painter.circle_stroke(c, 6.0 * g, st);
                 painter.circle_filled(at(8.0, 5.2), 0.95 * g, color);

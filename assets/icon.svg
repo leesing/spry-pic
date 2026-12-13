@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- SpryPic 图标：远山 + 近山 + 太阳 + 白色羽毛（纯色，无渐变） -->
+  <circle cx="186" cy="92" r="40" fill="#F0E2C8"/>
+  <path d="M0 256 L0 200 Q64 154 128 200 Q192 246 256 200 L256 256 Z" fill="#407A8A"/>
+  <path d="M0 256 L0 206 Q56 148 112 206 Q168 264 256 206 L256 256 Z" fill="#1A4252"/>
+  <path d="M28 226 L228 226" stroke="#266E82" stroke-width="7" stroke-linecap="round"/>
+  <path d="M96 142 C120 156 138 176 152 198 C166 220 178 234 188 240
+           C176 246 160 242 146 228 C132 214 120 196 110 176 C102 160 98 150 96 142 Z"
+        fill="#FAFAF8"/>
+  <path d="M96 142 L188 240" stroke="#1A4252" stroke-width="4.6" stroke-linecap="round"/>
+</svg>

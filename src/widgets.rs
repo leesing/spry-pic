@@ -628,40 +628,57 @@ pub fn window_button(ui: &mut Ui, kind: WinButton, p: Palette) -> Response {
 /// 图形在 64×64 网格上设计，`docs/logo.svg` 是同一份几何的矢量源，
 /// 这里按比例手绘是为了让颜色跟着强调色走（SVG 文件本身没法动态换色）。
 pub fn logo(painter: &egui::Painter, rect: Rect, tint: Color32) {
+    // 和 exe 图标同一套图形：远山 + 近山 + 太阳 + 白色羽毛，不用渐变
     let k = rect.width() / 64.0;
     let at = |x: f32, y: f32| Pos2::new(rect.left() + x * k, rect.top() + y * k);
-    let white = Color32::WHITE;
+    let far = blend(tint, Color32::WHITE, 0.35);
+    let sun = Color32::from_rgb(0xF0, 0xE2, 0xC8);
 
-    painter.rect_filled(rect, 15.0 * k, tint);
+    // 太阳（先画，被山压住下半）
+    painter.circle_filled(at(46.5, 23.0), 10.0 * k, sun);
 
-    // 上下两条向内压的箭头（V 形折线，不用实心三角——三角会被读成播放键）
-    let arrow = Stroke::new(4.0 * k, white);
-    painter.add(egui::Shape::line(
-        vec![at(25.0, 8.5), at(32.0, 16.5), at(39.0, 8.5)],
-        arrow,
+    // 远山
+    painter.add(egui::Shape::convex_polygon(
+        vec![at(0.0, 64.0), at(0.0, 44.0), at(32.0, 30.0), at(64.0, 50.0), at(64.0, 64.0)],
+        far,
+        Stroke::NONE,
     ));
-    painter.add(egui::Shape::line(
-        vec![at(25.0, 55.5), at(32.0, 47.5), at(39.0, 55.5)],
-        arrow,
+    // 近山
+    painter.add(egui::Shape::convex_polygon(
+        vec![at(0.0, 64.0), at(0.0, 52.0), at(22.0, 36.0), at(64.0, 58.0), at(64.0, 64.0)],
+        tint,
+        Stroke::NONE,
     ));
 
-    // 相框（描边居中，所以内缩半个线宽，外沿正好落在 14..50）
-    painter.rect_stroke(
-        Rect::from_min_max(at(15.6, 22.6), at(48.4, 41.4)),
-        3.7 * k,
-        Stroke::new(3.2 * k, white),
-        StrokeKind::Middle,
-    );
-
-    // 框内：两座山 + 太阳
-    let tri = |pts: [Pos2; 3]| {
-        painter.add(egui::Shape::convex_polygon(pts.to_vec(), white, Stroke::NONE))
-    };
-    tri([at(19.5, 40.0), at(28.5, 30.5), at(36.0, 40.0)]);
-    tri([at(33.5, 40.0), at(40.0, 34.5), at(45.5, 40.0)]);
-    painter.circle_filled(at(41.0, 27.0), 2.3 * k, white);
+    // 羽毛：白色叶形 + 深色羽轴
+    let tip = at(24.0, 35.5);
+    let base = at(47.0, 60.0);
+    let dx = base.x - tip.x;
+    let dy = base.y - tip.y;
+    let ln = (dx * dx + dy * dy).sqrt().max(1.0);
+    let (nx, ny) = (-dy / ln, dx / ln);
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for i in 0..=10 {
+        let t = i as f32 / 10.0;
+        let cxp = tip.x + dx * t;
+        let cyp = tip.y + dy * t;
+        let w = (6.5 * k) * (std::f32::consts::PI * (0.08 + 0.84 * t)).sin().powf(0.75);
+        left.push(Pos2::new(cxp + nx * w, cyp + ny * w));
+        right.push(Pos2::new(cxp - nx * w, cyp - ny * w));
+    }
+    let mut poly = left;
+    poly.extend(right.into_iter().rev());
+    painter.add(egui::Shape::convex_polygon(
+        poly,
+        Color32::from_rgb(0xFA, 0xFA, 0xF8),
+        Stroke::NONE,
+    ));
+    painter.add(egui::Shape::line_segment(
+        [tip, base],
+        Stroke::new(1.6 * k, tint),
+    ));
 }
-
 /// 弹窗右上角的关闭按钮：只有一根叉，悬停才浮现底色。
 ///
 /// 现在三种弹窗（设置页 / 关于 / 存预设）的标题条都统一由 `dialog_header` 画，

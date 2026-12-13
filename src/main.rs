@@ -885,7 +885,17 @@ impl App {
                 right -= 44.0;
 
                 let gear_c = Pos2::new(right - 22.0, rect.center().y);
-                if gear_button(ui, gear_c, 30.0, self.settings_open, p).clicked() {
+                if icon_button(
+                    ui,
+                    "settings",
+                    gear_c,
+                    30.0,
+                    Icon::Settings,
+                    self.settings_open,
+                    p,
+                )
+                .clicked()
+                {
                     toggle_settings = true;
                 }
                 right -= 44.0;
@@ -1021,7 +1031,7 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(16, 0)),
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
             )
             .show(ui, |ui| {
                 // 顶部一道分隔线：状态栏和上面的内容不能糊成一片
@@ -1374,11 +1384,23 @@ impl App {
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new(
-                                "纯原生 GPU 渲染，没有 Electron / WebView，不联网、不上传。",
+                                "纯原生渲染，没有 Electron / WebView，不联网、不上传。",
                             )
                             .size(13.0)
                             .color(p.text_dim),
                         );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(RichText::new("作者").size(12.0).color(p.text_dim));
+                            ui.label(RichText::new("SpryPic 作者").size(13.0).color(p.text));
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("GitHub").size(12.0).color(p.text_dim));
+                            ui.hyperlink_to(
+                                RichText::new("github.com/sprypic/sprypic").size(13.0),
+                                "https://github.com/sprypic/sprypic",
+                            );
+                        });
 
                         // ---- 自检 ----
                         // 写入失败（os error 5）只能靠现场判断，所以把三个关键位置的
@@ -1455,7 +1477,7 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(16, 0)),
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
             )
             .show(ui, |ui| {
                 let ctx = ui.ctx().clone();
@@ -1652,16 +1674,18 @@ impl App {
                                         check_box(ui, &mut item.checked, p);
                                         thumbnail(ui, item.thumb.as_ref(), p, 44.0);
 
-                                        let col_w = (ui.available_width() - BADGE_COL - 10.0).max(96.0);
+                                        // 和徽章之间多留 6pt，两行文字不会贴着徽章
+                                        let col_w = (ui.available_width() - BADGE_COL - 16.0).max(96.0);
                                         // 窄窗口下按可用宽度丢信息：路径 → 迷你条/百分比
                                         let show_ratio = show_path && col_w >= 230.0;
                                         // 内容高度：名字 20 + 路径(16+3) + 体积 16 + 行间距
-                                        let text_h: f32 = 20.0
-                                            + if show_path { 19.0 } else { 0.0 }
-                                            + 16.0;
-                                        let text_h = text_h.min(row_h - 12.0);
+                                        // 名字 20 + 路径 19 + 体积 18，行间距 3
+                                        let text_h: f32 = if show_path { 60.0 } else { 41.0 };
+                                        let avail_h = row_h - 12.0;
+                                        let text_h = text_h.min(avail_h);
+                                        // 垂直居中，但至少留 4pt，避免贴住上下边
                                         let text_top_pad =
-                                            ((row_h - 12.0 - text_h) * 0.5).max(0.0);
+                                            ((avail_h - text_h) * 0.5).clamp(4.0, 12.0);
                                         let tc = ui.allocate_ui_with_layout(
                                             Vec2::new(col_w, text_h),
                                             Layout::top_down(Align::Min),
@@ -1900,7 +1924,7 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(16, 0)),
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
             )
             .show(ui, |ui| {
                 // 只有用户自己在滚/在拖时才记录位置：否则内容变矮时 egui 把
@@ -1917,9 +1941,7 @@ impl App {
                     // 钉住滚动位置：开关展开让内容变高时，视口不跟着位移
                     .vertical_scroll_offset(self.panel_scroll)
                     .show(ui, |ui| {
-                    // 纵向滚动条出现后内容会宽出 8px，再留 8px 呼吸，右对齐的
-                    // 下拉框才不会顶到窗口边缘
-                    ui.set_max_width(ui.available_width() - 18.0);
+                    // 滚动条常驻后宽度已经稳定，不再额外缩进——右侧贴边更省空间
                     ui.add_space(12.0);
 
                     // 标题行用定高容器：左边 16 号粗字、右边 32 高的幽灵按钮，
@@ -2567,17 +2589,19 @@ impl App {
             self.font.clone()
         };
         let width = ui.available_width();
+        // 搜索框放在下拉外面：放进弹出层里一聚焦就会把弹层关掉
+        hrow(ui, 30.0, |ui| {
+            ui.add(
+                line_edit(&mut self.font_filter, ui.available_width())
+                    .hint_text("搜索字体…"),
+            );
+        });
+        ui.add_space(4.0);
         egui::ComboBox::from_id_salt("ui-font")
             .selected_text(RichText::new(current).size(13.0))
             .width(width)
             .show_ui(ui, |ui| {
                 ui.set_min_width(width.min(280.0));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.font_filter)
-                        .hint_text("搜索字体…")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.add_space(4.0);
                 ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                     if ui
                         .selectable_label(self.font.is_empty(), "跟随系统（Segoe UI + 微软雅黑）")
