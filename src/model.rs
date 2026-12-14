@@ -331,6 +331,8 @@ pub struct Settings {
     pub suffix: String,
     /// 文件名模板，支持 {name} {suffix} {index} {date} {width} {height} {foldername}
     pub name_template: String,
+    /// {index} 的位数：随队列规模自动算，不写进配置
+    pub index_width: usize,
     pub keep_exif: bool,
     pub concurrency: u32,
 }
@@ -356,6 +358,7 @@ impl Default for Settings {
             naming: Naming::Keep,
             suffix: String::from("_min"),
             name_template: String::from("{name}{suffix}"),
+            index_width: 2,
             keep_exif: true,
             concurrency: 4,
         }

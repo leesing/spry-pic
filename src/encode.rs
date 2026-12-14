@@ -711,7 +711,10 @@ fn expand_template(
     let mut out = tpl.to_string();
     out = out.replace("{name}", &stem);
     out = out.replace("{suffix}", &clean_suffix(&s.suffix));
-    out = out.replace("{index}", &format!("{n:03}"));
+    out = out.replace(
+        "{index}",
+        &format!("{n:0width$}", width = s.index_width.max(2)),
+    );
     out = out.replace("{date}", &date);
     out = out.replace("{width}", &dims.0.to_string());
     out = out.replace("{height}", &dims.1.to_string());

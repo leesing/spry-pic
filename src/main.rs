@@ -1964,8 +1964,46 @@ impl App {
                                 );
                             }
 
-                            // 悬停整行显示完整文件名：窄窗口下名字会被截断
-                            let row_resp = row_resp.on_hover_text(name.clone());
+                            // 悬停整行显示完整文件名：跟随鼠标，且不超出窗口
+                            if row_resp.hovered() {
+                                if let Some(pos) = ui.ctx().pointer_hover_pos() {
+                                    let g = ui.painter().layout_no_wrap(
+                                        name.clone(),
+                                        crate::theme::font(11.5),
+                                        p.text,
+                                    );
+                                    let pad = egui::Vec2::new(10.0, 6.0);
+                                    let size = g.size() + pad * 2.0;
+                                    let screen = ui.ctx().content_rect();
+                                    let mut x = pos.x + 14.0;
+                                    let mut y = pos.y + 18.0;
+                                    if x + size.x > screen.right() - 8.0 {
+                                        x = screen.right() - 8.0 - size.x;
+                                    }
+                                    if y + size.y > screen.bottom() - 8.0 {
+                                        y = pos.y - size.y - 10.0;
+                                    }
+                                    let r = Rect::from_min_size(Pos2::new(x, y), size);
+                                    let layer = egui::LayerId::new(
+                                        egui::Order::Tooltip,
+                                        egui::Id::new(("row-tip", i)),
+                                    );
+                                    let painter = ui.ctx().layer_painter(layer);
+                                    painter.rect_filled(
+                                        r.translate(egui::Vec2::new(0.0, 1.0)),
+                                        8.0,
+                                        Color32::from_black_alpha(24),
+                                    );
+                                    painter.rect_filled(r, 8.0, p.panel_alt);
+                                    painter.rect_stroke(
+                                        r,
+                                        8.0,
+                                        Stroke::new(1.0, p.stroke),
+                                        StrokeKind::Inside,
+                                    );
+                                    painter.galley(r.min + pad, g, p.text);
+                                }
+                            }
 
                             // 整行都是「选中这张」的操作：手型；勾选框那边会把它改回箭头。
                             // 这里不再挂整行 tooltip——提示层盖到行上会和悬停互相抢，
@@ -2524,7 +2562,7 @@ impl App {
                     }
                     ui.add_space(2.0);
                     // 文件名模板：一个输入框 + 占位符胶囊，点胶囊就把它插到末尾
-                    ui.label(RichText::new("文件名模板").size(12.0).color(p.text_dim));
+                    ui.label(RichText::new("重命名格式").size(12.0).color(p.text_dim));
                     ui.add_space(2.0);
                     ui.add(
                         line_edit(&mut s.name_template, ui.available_width())
@@ -2533,17 +2571,26 @@ impl App {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        for tok in [
-                            "{name}",
-                            "{suffix}",
-                            "{index}",
-                            "{date}",
-                            "{width}",
-                            "{height}",
-                            "{foldername}",
+                        for (tok, tip) in [
+                            ("{name}", "原文件名（不含扩展名）"),
+                            ("{suffix}", "后缀输入框里的内容，如 _min"),
+                            ("{index}", "批次序号，位数随队列规模自动扩展"),
+                            ("{date}", "源文件修改日期，形如 20241214"),
+                            ("{width}", "缩放后的宽度（像素）"),
+                            ("{height}", "缩放后的高度（像素）"),
+                            ("{foldername}", "源文件所在文件夹名"),
                         ] {
-                            if preset(ui, tok, false, p).clicked() {
-                                s.name_template.push_str(tok);
+                            // 已包含在模板里就高亮，再点一次移除
+                            let on = s.name_template.contains(tok);
+                            if preset(ui, tok, on, p)
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                if on {
+                                    s.name_template = s.name_template.replace(tok, "");
+                                } else {
+                                    s.name_template.push_str(tok);
+                                }
                             }
                         }
                     });
@@ -2552,13 +2599,17 @@ impl App {
                     hrow(ui, 30.0, |ui| {
                         ui.label(RichText::new("后缀").size(13.0).color(p.text_dim));
                         ui.add(line_edit(&mut s.suffix, 90.0).hint_text("_min"));
+                    });
+                    // 示例单独一行：名字太长时中间省略，扩展名始终保留
+                    {
                         let sample = sample_name(&s, self.items.get(self.selected));
+                        let shown = elide_name(&sample, 34);
                         ui.label(
-                            RichText::new(format!("例：{sample}"))
+                            RichText::new(format!("例：{shown}"))
                                 .size(12.0)
                                 .color(p.text_dim.gamma_multiply(0.8)),
                         );
-                    });
+                    }
                     hrow(ui, 30.0, |ui| {
                         ui.label(RichText::new("重名时").size(13.0).color(p.text_dim));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3262,6 +3313,40 @@ impl eframe::App for App {
 
 // ---------------- 辅助函数 ----------------
 
+
+
+/// 队列规模 → 序号位数（最少 2 位）
+fn digits_for(n: usize) -> usize {
+    let mut d = 2;
+    let mut cap = 100;
+    while n >= cap && d < 8 {
+        d += 1;
+        cap *= 10;
+    }
+    d
+}
+
+/// 文件名太长时中间省略，但保留扩展名
+fn elide_name(name: &str, max: usize) -> String {
+    if name.chars().count() <= max {
+        return name.to_string();
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((a, b)) => (a, format!(".{b}")),
+        None => (name, String::new()),
+    };
+    let keep = max.saturating_sub(ext.chars().count() + 1);
+    let head: String = stem.chars().take(keep.saturating_sub(1)).collect();
+    let tail: String = stem
+        .chars()
+        .rev()
+        .take(2)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{head}…{tail}{ext}")
+}
 
 /// 模板示例：用当前选中图（没有就用占位值）算出「实际会生成的文件名」
 fn sample_name(s: &Settings, item: Option<&QueueItem>) -> String {
