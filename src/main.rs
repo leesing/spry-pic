@@ -609,7 +609,10 @@ impl App {
         if added > 0 {
             self.toast = format!("已加入 {} 张图片，点「开始压缩」处理", added);
             if self.items.len() == added {
+                // 队列原本是空的：默认选中第一张，并且强制重算预览
+                // （空队列时 preview_for 可能已经记成 (0,false)，不重置就不会解码）
                 self.selected = 0;
+                self.preview_for = None;
             }
             ctx.request_repaint();
         } else {
