@@ -57,10 +57,67 @@ const USE_DWRITE: bool = true;
 /// 改完参数等这么久再写盘：拖滑块时不会每帧都去碰磁盘
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(600);
 
+/// 单实例：已经在跑就把已有窗口拉到前面，然后退出本次启动
+#[cfg(target_os = "windows")]
+fn focus_existing_instance() -> bool {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    let name: Vec<u16> = "SpryPic_SingleInstance_v1\0".encode_utf16().collect();
+    unsafe {
+        let _handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return true; // 第一个实例，继续启动
+        }
+        let title: Vec<u16> = "SpryPic\0".encode_utf16().collect();
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+        false
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn focus_existing_instance() -> bool {
+    true
+}
+
+/// 主屏尺寸（用于把窗口摆到正中）
+#[cfg(target_os = "windows")]
+fn screen_size() -> (f32, f32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    unsafe {
+        (
+            GetSystemMetrics(SM_CXSCREEN) as f32,
+            GetSystemMetrics(SM_CYSCREEN) as f32,
+        )
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn screen_size() -> (f32, f32) {
+    (1920.0, 1080.0)
+}
+
 fn main() -> eframe::Result<()> {
+    if !focus_existing_instance() {
+        return Ok(());
+    }
+
+    // 窗口居中：默认 1320x820，按主屏尺寸算左上角
+    let (sw, sh) = screen_size();
+    let (ww, wh) = (1320.0f32.min(sw - 80.0), 820.0f32.min(sh - 80.0));
+    let pos = egui::Pos2::new((sw - ww) * 0.5, (sh - wh) * 0.5);
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1320.0, 820.0])
+            .with_inner_size([ww, wh])
+            .with_position(pos)
             .with_min_inner_size([1040.0, 640.0])
             // 无系统边框：标题栏自己画，边缘缩放与拖动交给 win.rs 里的命中测试
             .with_decorations(false)
@@ -212,6 +269,10 @@ struct App {
     preview_rx: Receiver<PreviewMsg>,
     /// 参数面板的滚动位置：开关展开/收起时钉住，可见区域不跟着跳
     panel_scroll: f32,
+    /// 预览缩放（1.0 = 适应窗口）
+    zoom: f32,
+    /// 预览平移
+    pan: egui::Vec2,
     /// 队列换代号：清空/重导时加一，之前排队的任务回来就对不上了
     epoch: u64,
 }
@@ -337,6 +398,8 @@ impl App {
             preview_worker,
             preview_rx,
             panel_scroll: 0.0,
+            zoom: 1.0,
+            pan: egui::Vec2::ZERO,
             epoch: 0,
         };
         app.sync_theme(ctx);
@@ -344,24 +407,9 @@ impl App {
         theme::install_fonts(ctx, &app.font);
         app.applied_font = Some(app.font.clone());
 
-        // 恢复上次的队列：进程被杀、关机、或者没点「清空」就关窗，下次打开还能接着弄
-        for it in persist::load_session() {
-            let Ok(meta) = std::fs::metadata(&it.src) else {
-                continue;
-            };
-            let name = it
-                .src
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| String::from("未命名"));
-            let mut item = QueueItem::new(name, Some(it.src.clone()), meta.len());
-            item.status = it.status;
-            item.out_path = it.out;
-            item.out_size = it.out_size;
-            let idx = app.items.len();
-            app.items.push(item);
-            app.thumbs.push(app.epoch, idx, &it.src, Kind::Meta);
-        }
+        // 启动默认清空队列：不恢复上次会话（只保留会话文件给「未保存就崩溃」的兜底逻辑用）
+        let _ = persist::load_session();
+
         app
     }
 
@@ -1704,7 +1752,7 @@ impl App {
                                             (
                                                 (44.0 - SUM2).max(4.0),
                                                 // 两行时实测整体偏下，统一上提 4px
-                                                ((avail_h - 44.0) * 0.5 - 4.0).max(1.0),
+                                                ((avail_h - 44.0) * 0.5 - 6.0).max(1.0),
                                             )
                                         };
                                         let text_h: f32 = if show_path { avail_h } else { 44.0 };
@@ -3037,7 +3085,16 @@ impl App {
                     Vec2::new(ui.available_width(), avail_h),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        compare_view(ui, tex.as_ref(), out.as_ref(), dims, &mut self.split, p);
+                        compare_view(
+                            ui,
+                            tex.as_ref(),
+                            out.as_ref(),
+                            dims,
+                            &mut self.split,
+                            &mut self.zoom,
+                            &mut self.pan,
+                            p,
+                        );
                     },
                 );
 

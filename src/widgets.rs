@@ -875,23 +875,30 @@ pub fn compare_view(
     out: Option<&TextureHandle>,
     orig_size: Option<(u32, u32)>,
     split: &mut f32,
+    zoom: &mut f32,
+    pan: &mut Vec2,
     p: Palette,
 ) -> Response {
     let avail = Vec2::new(
         ui.available_width().max(1.0),
         ui.available_height().max(1.0),
     );
-    let (rect, resp) = ui.allocate_exact_size(avail, Sense::drag());
+    let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
     // 预览区底色
     ui.painter().rect_filled(rect, RADIUS, p.bg);
 
     match (orig, orig_size) {
         (Some(tex), Some((w, h))) => {
-            // 等比装入，留 24px 内边距
+            // 等比装入，留 24px 内边距；再乘缩放、加平移
             let inner = rect.shrink(24.0);
-            let scale = (inner.width() / w as f32).min(inner.height() / h as f32);
+            let base = (inner.width() / w as f32).min(inner.height() / h as f32);
+            let scale = base * *zoom;
             let size = Vec2::new(w as f32 * scale, h as f32 * scale);
-            let img_rect = Rect::from_center_size(inner.center(), size);
+            let img_rect = Rect::from_center_size(inner.center() + *pan, size);
+
+            // 图片和手柄都只在预览区内部绘制
+            let prev_clip = ui.clip_rect();
+            ui.set_clip_rect(rect);
 
             // 棋盘格只铺在图片范围内，提示透明区域
             checkerboard(ui.painter(), img_rect, p, 12.0);
@@ -956,14 +963,82 @@ pub fn compare_view(
                 ));
             }
 
-            if resp.hovered() || resp.dragged() {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            ui.set_clip_rect(prev_clip);
+
+            // ---- 缩放 / 平移 ----
+            let zoomed = *zoom > 1.001;
+            if resp.hovered() {
+                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll.abs() > 0.01 {
+                    let old = *zoom;
+                    let next = (old * (1.0 + scroll * 0.0018)).clamp(1.0, 8.0);
+                    if (next - old).abs() > f32::EPSILON {
+                        // 以光标为锚点：缩放前后，光标下的图点保持不动
+                        if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                            let rel = pos - inner.center();
+                            *pan += rel * (1.0 - next / old);
+                        }
+                        *zoom = next;
+                        ui.ctx().request_repaint();
+                    }
+                }
             }
+            if resp.double_clicked() {
+                *zoom = 1.0;
+                *pan = Vec2::ZERO;
+            }
+            if *zoom <= 1.001 {
+                *zoom = 1.0;
+                *pan = Vec2::ZERO;
+            } else {
+                // 别让图被拖出视野：留 40% 余量
+                let limit = (size - inner.size()).max(Vec2::ZERO) * 0.5 + inner.size() * 0.4;
+                pan.x = pan.x.clamp(-limit.x, limit.x);
+                pan.y = pan.y.clamp(-limit.y, limit.y);
+            }
+
             if resp.dragged() {
-                if let Some(pos) = resp.interact_pointer_pos() {
+                if zoomed {
+                    *pan += resp.drag_delta();
+                } else if let Some(pos) = resp.interact_pointer_pos() {
                     *split = ((pos.x - img_rect.left()) / img_rect.width()).clamp(0.0, 1.0);
                 }
             }
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(if zoomed {
+                    CursorIcon::Grab
+                } else {
+                    CursorIcon::ResizeHorizontal
+                });
+            }
+
+            // ---- 底部操作提示（居中）----
+            let tip = if *zoom > 1.001 {
+                format!("滚轮缩放 · 拖动平移 · {:.1}×  ·  双击复位", *zoom)
+            } else {
+                String::from("滚轮缩放 · 拖动平移 · 拖动中间线对比")
+            };
+            let galley = ui
+                .painter()
+                .layout_no_wrap(tip, theme::font(11.5), p.text);
+            let pad = Vec2::new(12.0, 6.0);
+            let tip_rect = Rect::from_center_size(
+                Pos2::new(rect.center().x, rect.bottom() - 26.0),
+                galley.size() + pad * 2.0,
+            );
+            ui.painter()
+                .rect_filled(tip_rect, 10.0, p.panel_alt.gamma_multiply(0.92));
+            ui.painter().rect_stroke(
+                tip_rect,
+                10.0,
+                Stroke::new(1.0, p.stroke),
+                StrokeKind::Inside,
+            );
+            ui.painter().galley(
+                tip_rect.min + pad,
+                galley,
+                p.text_dim,
+            );
         }
         _ => {
             // 空状态：提示框宽度跟着面板走，文字按实际行高排（窄窗口下不再重叠）
