@@ -333,6 +333,22 @@ pub struct Settings {
     pub name_template: String,
     /// {index} 的位数：随队列规模自动算，不写进配置
     pub index_width: usize,
+
+    // ---- 水印 ----
+    pub wm_on: bool,
+    pub wm_text: String,
+    /// 字号：图片宽度的百分比
+    pub wm_size: u32,
+    /// 不透明度 0~100
+    pub wm_opacity: u32,
+    /// 九宫格位置：0-2 上中下 × 0-2 左中右
+    pub wm_pos: u32,
+    /// 边距：短边的百分比
+    pub wm_margin: u32,
+    /// 平铺
+    pub wm_tile: bool,
+    /// 平铺间距：文字高度的百分比
+    pub wm_gap: u32,
     pub keep_exif: bool,
     pub concurrency: u32,
 }
@@ -359,6 +375,14 @@ impl Default for Settings {
             suffix: String::from("_min"),
             name_template: String::from("{name}{suffix}"),
             index_width: 2,
+            wm_on: false,
+            wm_text: String::from("SpryPic"),
+            wm_size: 5,
+            wm_opacity: 35,
+            wm_pos: 8,
+            wm_margin: 3,
+            wm_tile: false,
+            wm_gap: 60,
             keep_exif: true,
             concurrency: 4,
         }

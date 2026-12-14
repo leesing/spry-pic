@@ -514,6 +514,34 @@ fn apply_env(s: &mut Settings, k: &str, v: &str) {
             }
         }
         "keep_exif" => s.keep_exif = v == "true",
+        "wm_on" => s.wm_on = v == "true",
+        "wm_text" => s.wm_text = v.to_string(),
+        "wm_size" => {
+            if let Ok(n) = v.parse::<u32>() {
+                s.wm_size = n.clamp(1, 40);
+            }
+        }
+        "wm_opacity" => {
+            if let Ok(n) = v.parse::<u32>() {
+                s.wm_opacity = n.clamp(0, 100);
+            }
+        }
+        "wm_pos" => {
+            if let Ok(n) = v.parse::<u32>() {
+                s.wm_pos = n.min(8);
+            }
+        }
+        "wm_margin" => {
+            if let Ok(n) = v.parse::<u32>() {
+                s.wm_margin = n.clamp(0, 30);
+            }
+        }
+        "wm_tile" => s.wm_tile = v == "true",
+        "wm_gap" => {
+            if let Ok(n) = v.parse::<u32>() {
+                s.wm_gap = n.clamp(0, 400);
+            }
+        }
         _ => apply_profile_kv(s, k, v),
     }
 }
@@ -672,6 +700,14 @@ fn render(store: &Store) -> String {
     out.push_str(&format!("name_template={}\n", s.name_template.trim()));
     out.push_str(&format!("concurrency={}\n", s.concurrency));
     out.push_str(&format!("keep_exif={}\n", s.keep_exif));
+    out.push_str(&format!("wm_on={}\n", s.wm_on));
+    out.push_str(&format!("wm_text={}\n", s.wm_text.trim()));
+    out.push_str(&format!("wm_size={}\n", s.wm_size));
+    out.push_str(&format!("wm_opacity={}\n", s.wm_opacity));
+    out.push_str(&format!("wm_pos={}\n", s.wm_pos));
+    out.push_str(&format!("wm_margin={}\n", s.wm_margin));
+    out.push_str(&format!("wm_tile={}\n", s.wm_tile));
+    out.push_str(&format!("wm_gap={}\n", s.wm_gap));
 
     for p in &store.custom {
         out.push_str(&format!("\n[preset:{}]\n", p.name.trim()));

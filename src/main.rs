@@ -21,6 +21,7 @@ mod png;
 mod quant;
 mod theme;
 mod thumbs;
+mod watermark;
 mod widgets;
 #[cfg(target_os = "windows")]
 mod dwrite_raster;
@@ -1781,6 +1782,9 @@ impl App {
                                                         // 把这一格的宽度撑满，文件名短也占住整列，
                                                         // 后面的徽章才会在每一行落在同一个 x 上
                                                         ui.set_min_width(name_w);
+                                                        // 只有文件名这一块带 tooltip（egui 自带延迟）：
+                                                        // 整行都挂的话，鼠标一进队列就来一个、
+                                                        // 停在文件名上 1 秒又冒一个，互相挡
                                                         ui.add(
                                                             egui::Label::new(
                                                                 RichText::new(name.clone())
@@ -1788,7 +1792,8 @@ impl App {
                                                                     .color(p.text),
                                                             )
                                                             .truncate(),
-                                                        );
+                                                        )
+                                                        .on_hover_text(name.clone());
                                                     },
                                                 );
                                             });
@@ -1965,47 +1970,6 @@ impl App {
                                     g2,
                                     st_fg,
                                 );
-                            }
-
-                            // 悬停整行显示完整文件名：跟随鼠标，且不超出窗口
-                            if row_resp.hovered() {
-                                if let Some(pos) = ui.ctx().pointer_hover_pos() {
-                                    let g = ui.painter().layout_no_wrap(
-                                        name.clone(),
-                                        crate::theme::font(11.5),
-                                        p.text,
-                                    );
-                                    let pad = egui::Vec2::new(10.0, 6.0);
-                                    let size = g.size() + pad * 2.0;
-                                    let screen = ui.ctx().content_rect();
-                                    let mut x = pos.x + 14.0;
-                                    let mut y = pos.y + 18.0;
-                                    if x + size.x > screen.right() - 8.0 {
-                                        x = screen.right() - 8.0 - size.x;
-                                    }
-                                    if y + size.y > screen.bottom() - 8.0 {
-                                        y = pos.y - size.y - 10.0;
-                                    }
-                                    let r = Rect::from_min_size(Pos2::new(x, y), size);
-                                    let layer = egui::LayerId::new(
-                                        egui::Order::Tooltip,
-                                        egui::Id::new(("row-tip", i)),
-                                    );
-                                    let painter = ui.ctx().layer_painter(layer);
-                                    painter.rect_filled(
-                                        r.translate(egui::Vec2::new(0.0, 1.0)),
-                                        8.0,
-                                        Color32::from_black_alpha(24),
-                                    );
-                                    painter.rect_filled(r, 8.0, p.panel_alt);
-                                    painter.rect_stroke(
-                                        r,
-                                        8.0,
-                                        Stroke::new(1.0, p.stroke),
-                                        StrokeKind::Inside,
-                                    );
-                                    painter.galley(r.min + pad, g, p.text);
-                                }
                             }
 
                             // 整行都是「选中这张」的操作：手型；勾选框那边会把它改回箭头。
@@ -2223,18 +2187,6 @@ impl App {
                             }
                         });
 
-                        // 无损编码：等价于质量拉满（PNG 走可逆的最优压缩）
-                        ui.add_space(6.0);
-                        let before = s.quality >= 100;
-                        let mut lossless = before;
-                        switch(ui, "无损编码", &mut lossless, p).on_hover_text(if png_out {
-                            "PNG：只做可逆压缩，像素一个都不动"
-                        } else {
-                            "仅 PNG / WebP 真正无损；JPEG 下等于质量 100"
-                        });
-                        if lossless != before {
-                            s.quality = if lossless { 100 } else { 90 };
-                        }
                     } else {
                         hrow(ui, 30.0, |ui| {
                             ui.label(RichText::new("目标").size(13.0).color(p.text_dim));
@@ -2490,6 +2442,53 @@ impl App {
                     ui.separator();
                     ui.add_space(8.0);
 
+                    // ---------- 水印 ----------
+                    section_label(ui, "水印", p);
+                    switch(ui, "添加文字水印", &mut s.wm_on, p);
+                    if s.wm_on {
+                        ui.add_space(2.0);
+                        hrow(ui, 30.0, |ui| {
+                            ui.label(RichText::new("文字").size(13.0).color(p.text_dim));
+                            ui.add(line_edit(&mut s.wm_text, ui.available_width() - 52.0).hint_text("SpryPic"));
+                        });
+                        capsule_slider(ui, "字号", &mut s.wm_size, 1..=20, " %", p);
+                        capsule_slider(ui, "不透明度", &mut s.wm_opacity, 5..=100, " %", p);
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("位置").size(12.0).color(p.text_dim));
+                        ui.add_space(2.0);
+                        // 九宫格：3×3 三个一行
+                        for row in 0..3u32 {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for col in 0..3u32 {
+                                    let idx = row * 3 + col;
+                                    let active = s.wm_pos == idx;
+                                    let mut b = egui::Button::new(
+                                        RichText::new("●").size(12.0),
+                                    )
+                                    .min_size(Vec2::splat(28.0))
+                                    .corner_radius(6);
+                                    if active {
+                                        b = b.fill(p.accent.gamma_multiply(0.25));
+                                    }
+                                    if ui.add(b).clicked() {
+                                        s.wm_pos = idx;
+                                    }
+                                }
+                            });
+                        }
+                        ui.add_space(4.0);
+                        capsule_slider(ui, "边距", &mut s.wm_margin, 0..=20, " %", p);
+                        switch(ui, "平铺", &mut s.wm_tile, p);
+                        if s.wm_tile {
+                            capsule_slider(ui, "间距", &mut s.wm_gap, 0..=300, " %", p);
+                        }
+                    }
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
                     // ---------- 保存位置 ----------
                     section_label(ui, "保存位置", p);
                     let same = s.out_dir.trim().is_empty();
@@ -2659,11 +2658,7 @@ impl App {
                             "相机、镜头、时间、GPS 原样带走，方向和宽高按新尺寸改。\n\
                              注意：GPS 位置也会保留，对外发图前想清楚。",
                         );
-                        ui.label(
-                            RichText::new("默认移除拍摄位置等元数据")
-                                .size(11.0)
-                                .color(p.text_dim),
-                        );
+                        
                         ui.add_space(8.0);
                         capsule_slider(ui, "并发数", &mut s.concurrency, 1..=16, "", p);
                     });

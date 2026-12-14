@@ -982,11 +982,18 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         None => (img, false, false),
     };
 
+    // 水印：画在缩放之后、编码之前（EXIF 方向已经摆正）
+    let img = if s.wm_on {
+        crate::watermark::apply(img, s, &src.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default())
+    } else {
+        img
+    };
+
     let enc = match s.mode {
         CompressMode::TargetSize => {
             // 原图本身就没超预算：直接沿用原文件，一个像素都不动
             let asked = (s.target_kb as u64) * 1024;
-            if source_format(src) == Some(fmt) && !resized && src_size(src) <= asked {
+            if source_format(src) == Some(fmt) && !resized && !s.wm_on && src_size(src) <= asked {
                 let original = fs::read(src).map_err(|e| format!("读取原文件失败：{e}"))?;
                 write_atomic(&path, &original)?;
                 return Ok(Outcome {
