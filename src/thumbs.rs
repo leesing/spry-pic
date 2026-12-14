@@ -207,14 +207,16 @@ const PREVIEW_EDGE: u32 = 1600;
 
 pub struct PreviewJob {
     pub epoch: u64,
-    pub key: (usize, bool),
+    pub key: (usize, bool, u64),
     pub src: PathBuf,
     pub out: Option<PathBuf>,
+    /// 水印设置：没有压缩结果时，右侧用「原图 + 水印」预览
+    pub wm: Option<crate::model::Settings>,
 }
 
 pub struct PreviewMsg {
     pub epoch: u64,
-    pub key: (usize, bool),
+    pub key: (usize, bool, u64),
     pub src: Option<(u32, u32, Vec<u8>)>,
     pub out: Option<(u32, u32, Vec<u8>)>,
 }
@@ -232,7 +234,26 @@ impl PreviewWorker {
         thread::spawn(move || {
             while let Ok(job) = rx.recv() {
                 let src = load_scaled(&job.src);
-                let out = job.out.as_deref().and_then(load_scaled);
+                let mut out = job.out.as_deref().and_then(load_scaled);
+                // 还没压缩结果 + 开了水印：右侧先显示带水印的原图
+                if out.is_none() {
+                    if let (Some(wm), Some((w, h, rgba))) = (&job.wm, &src) {
+                        if wm.wm_on {
+                            let img = image::DynamicImage::ImageRgba8(
+                                image::RgbaImage::from_raw(*w, *h, rgba.clone())
+                                    .expect("preview rgba"),
+                            );
+                            let stem = job
+                                .src
+                                .file_stem()
+                                .map(|x| x.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            let wm_img = crate::watermark::apply(img, wm, &stem);
+                            let rgba = wm_img.to_rgba8();
+                            out = Some((rgba.width(), rgba.height(), rgba.into_raw()));
+                        }
+                    }
+                }
                 let _ = dtx.send(PreviewMsg {
                     epoch: job.epoch,
                     key: job.key,

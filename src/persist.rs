@@ -537,6 +537,27 @@ fn apply_env(s: &mut Settings, k: &str, v: &str) {
             }
         }
         "wm_tile" => s.wm_tile = v == "true",
+        "wm_kind" => {
+            if let Ok(n) = v.parse::<u32>() {
+                s.wm_kind = n.min(1);
+            }
+        }
+        "wm_image" => s.wm_image = v.to_string(),
+        "wm_img_scale" => {
+            if let Ok(n) = v.parse::<u32>() {
+                s.wm_img_scale = n.clamp(5, 100);
+            }
+        }
+        "wm_color" => {
+            if let Ok(n) = u32::from_str_radix(v.trim_start_matches("0x"), 16) {
+                s.wm_color = n & 0xFFFFFF;
+            }
+        }
+        "wm_angle" => {
+            if let Ok(n) = v.parse::<u32>() {
+                s.wm_angle = n % 360;
+            }
+        }
         "wm_gap" => {
             if let Ok(n) = v.parse::<u32>() {
                 s.wm_gap = n.clamp(0, 400);
@@ -708,6 +729,11 @@ fn render(store: &Store) -> String {
     out.push_str(&format!("wm_margin={}\n", s.wm_margin));
     out.push_str(&format!("wm_tile={}\n", s.wm_tile));
     out.push_str(&format!("wm_gap={}\n", s.wm_gap));
+    out.push_str(&format!("wm_kind={}\n", s.wm_kind));
+    out.push_str(&format!("wm_image={}\n", s.wm_image.trim()));
+    out.push_str(&format!("wm_img_scale={}\n", s.wm_img_scale));
+    out.push_str(&format!("wm_color={:06X}\n", s.wm_color));
+    out.push_str(&format!("wm_angle={}\n", s.wm_angle));
 
     for p in &store.custom {
         out.push_str(&format!("\n[preset:{}]\n", p.name.trim()));

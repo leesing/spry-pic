@@ -219,7 +219,7 @@ struct App {
     out_tex: Option<egui::TextureHandle>,
     preview_dims: Option<(u32, u32)>,
     /// (选中索引, 当时是否已有输出)，用来判断缓存是否过期
-    preview_for: Option<(usize, bool)>,
+    preview_for: Option<(usize, bool, u64)>,
 
     pool: Option<Pool>,
     started_at: Option<Instant>,
@@ -270,6 +270,8 @@ struct App {
     preview_rx: Receiver<PreviewMsg>,
     /// 参数面板的滚动位置：开关展开/收起时钉住，可见区域不跟着跳
     panel_scroll: f32,
+    /// 右栏选项卡：0 压缩 / 1 水印
+    right_tab: u8,
     /// 预览缩放（1.0 = 适应窗口）
     zoom: f32,
     /// 预览平移
@@ -399,6 +401,7 @@ impl App {
             preview_worker,
             preview_rx,
             panel_scroll: 0.0,
+            right_tab: 0,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             epoch: 0,
@@ -857,7 +860,19 @@ impl App {
 
     /// 选中项变了就下单让后台解码预览图，主线程不等
     fn sync_preview(&mut self, _ctx: &egui::Context) {
-        let key = (self.selected, self.has_output());
+        // 水印参数也进 key：改水印时就重新解码预览
+        let wm_rev = {
+            use std::hash::{Hash, Hasher};
+            let st = &self.settings;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            // 元组最多实现到 12 元，拆成两段
+            (st.wm_on, st.wm_size, st.wm_opacity, st.wm_pos, st.wm_margin,
+             st.wm_tile, st.wm_gap).hash(&mut h);
+            (&st.wm_text, st.wm_kind, &st.wm_image, st.wm_img_scale, st.wm_color,
+             st.wm_angle).hash(&mut h);
+            h.finish()
+        };
+        let key = (self.selected, self.has_output(), wm_rev);
         if self.preview_for == Some(key) {
             return;
         }
@@ -878,6 +893,7 @@ impl App {
             key,
             src,
             out,
+            wm: Some(self.settings.clone()),
         });
     }
 
@@ -2038,7 +2054,7 @@ impl App {
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.label(
-                                RichText::new("压缩设置")
+                                RichText::new(if self.right_tab == 0 { "压缩设置" } else { "水印设置" })
                                     .font(theme::bold_font(16.0))
                                     .color(p.text),
                             );
@@ -2051,6 +2067,19 @@ impl App {
                     );
                     ui.add_space(6.0);
 
+                    // ---------- 选项卡：压缩 / 水印 ----------
+                    ui.add_space(2.0);
+                    if let Some(v) = segmented(
+                        ui,
+                        self.right_tab,
+                        &[(0u8, "压缩"), (1u8, "水印")],
+                        p,
+                    ) {
+                        self.right_tab = v;
+                    }
+                    ui.add_space(4.0);
+
+                    if self.right_tab == 0 {
                     // ---------- 预设 ----------
                     let matched = {
                         let prof = Profile::of(&s);
@@ -2442,53 +2471,6 @@ impl App {
                     ui.separator();
                     ui.add_space(8.0);
 
-                    // ---------- 水印 ----------
-                    section_label(ui, "水印", p);
-                    switch(ui, "添加文字水印", &mut s.wm_on, p);
-                    if s.wm_on {
-                        ui.add_space(2.0);
-                        hrow(ui, 30.0, |ui| {
-                            ui.label(RichText::new("文字").size(13.0).color(p.text_dim));
-                            ui.add(line_edit(&mut s.wm_text, ui.available_width() - 52.0).hint_text("SpryPic"));
-                        });
-                        capsule_slider(ui, "字号", &mut s.wm_size, 1..=20, " %", p);
-                        capsule_slider(ui, "不透明度", &mut s.wm_opacity, 5..=100, " %", p);
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("位置").size(12.0).color(p.text_dim));
-                        ui.add_space(2.0);
-                        // 九宫格：3×3 三个一行
-                        for row in 0..3u32 {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                for col in 0..3u32 {
-                                    let idx = row * 3 + col;
-                                    let active = s.wm_pos == idx;
-                                    let mut b = egui::Button::new(
-                                        RichText::new("●").size(12.0),
-                                    )
-                                    .min_size(Vec2::splat(28.0))
-                                    .corner_radius(6);
-                                    if active {
-                                        b = b.fill(p.accent.gamma_multiply(0.25));
-                                    }
-                                    if ui.add(b).clicked() {
-                                        s.wm_pos = idx;
-                                    }
-                                }
-                            });
-                        }
-                        ui.add_space(4.0);
-                        capsule_slider(ui, "边距", &mut s.wm_margin, 0..=20, " %", p);
-                        switch(ui, "平铺", &mut s.wm_tile, p);
-                        if s.wm_tile {
-                            capsule_slider(ui, "间距", &mut s.wm_gap, 0..=300, " %", p);
-                        }
-                    }
-
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-
                     // ---------- 保存位置 ----------
                     section_label(ui, "保存位置", p);
                     let same = s.out_dir.trim().is_empty();
@@ -2662,6 +2644,128 @@ impl App {
                         ui.add_space(8.0);
                         capsule_slider(ui, "并发数", &mut s.concurrency, 1..=16, "", p);
                     });
+
+                    } else {
+                        // ================= 水印页 =================
+                        section_label(ui, "水印", p);
+                        switch(ui, "启用水印", &mut s.wm_on, p).on_hover_text(
+                            "文字水印支持 {name} {date} 占位符",
+                        );
+                        ui.add_enabled_ui(s.wm_on, |ui| {
+                            ui.add_space(2.0);
+                            if let Some(v) = segmented(
+                                ui,
+                                s.wm_kind,
+                                &[(0u32, "文字"), (1u32, "图片")],
+                                p,
+                            ) {
+                                s.wm_kind = v;
+                            }
+                            ui.add_space(4.0);
+                            if s.wm_kind == 0 {
+                                hrow(ui, 30.0, |ui| {
+                                    ui.label(RichText::new("文字").size(13.0).color(p.text_dim));
+                                    ui.add(
+                                        line_edit(&mut s.wm_text, ui.available_width() - 52.0)
+                                            .hint_text("SpryPic"),
+                                    );
+                                });
+                                capsule_slider(ui, "字号", &mut s.wm_size, 1..=20, " %", p);
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("颜色").size(12.0).color(p.text_dim));
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for (name, c) in [
+                                        ("白", 0xFFFFFFu32),
+                                        ("黑", 0x000000),
+                                        ("灰", 0x808080),
+                                        ("红", 0xE53935),
+                                        ("蓝", 0x1E88E5),
+                                        ("黄", 0xFDD835),
+                                    ] {
+                                        let r = ((c >> 16) & 0xFF) as u8;
+                                        let g = ((c >> 8) & 0xFF) as u8;
+                                        let b = (c & 0xFF) as u8;
+                                        let on = s.wm_color == c;
+                                        let mut btn = egui::Button::new(
+                                            RichText::new(name).size(11.0),
+                                        )
+                                        .min_size(Vec2::new(34.0, 24.0))
+                                        .corner_radius(12)
+                                        .fill(Color32::from_rgb(r, g, b));
+                                        if on {
+                                            btn = btn.stroke(Stroke::new(2.0, p.accent));
+                                        }
+                                        if ui.add(btn).clicked() {
+                                            s.wm_color = c;
+                                        }
+                                    }
+                                });
+                            } else {
+                                ui.label(RichText::new("图片").size(12.0).color(p.text_dim));
+                                ui.add_space(2.0);
+                                hrow(ui, 30.0, |ui| {
+                                    let shown = if s.wm_image.is_empty() {
+                                        String::from("未选择")
+                                    } else {
+                                        Path::new(&s.wm_image)
+                                            .file_name()
+                                            .map(|x| x.to_string_lossy().to_string())
+                                            .unwrap_or_default()
+                                    };
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(shown).size(12.0).color(p.text_dim),
+                                        )
+                                        .truncate(),
+                                    );
+                                    if ghost_button(ui, "选择", 48.0, p).clicked() {
+                                        if let Some(f) = rfd::FileDialog::new()
+                                            .add_filter(
+                                                "图片",
+                                                &["png", "jpg", "jpeg", "webp", "bmp", "gif"],
+                                            )
+                                            .pick_file()
+                                        {
+                                            s.wm_image = f.display().to_string();
+                                        }
+                                    }
+                                });
+                                capsule_slider(ui, "宽度占比", &mut s.wm_img_scale, 5..=100, " %", p);
+                            }
+                            capsule_slider(ui, "不透明度", &mut s.wm_opacity, 5..=100, " %", p);
+                            capsule_slider(ui, "旋转", &mut s.wm_angle, 0..=90, " °", p);
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("位置").size(12.0).color(p.text_dim));
+                            ui.add_space(2.0);
+                            for row in 0..3u32 {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for col in 0..3u32 {
+                                        let idx = row * 3 + col;
+                                        let active = s.wm_pos == idx;
+                                        let mut b =
+                                            egui::Button::new(RichText::new("●").size(12.0))
+                                                .min_size(Vec2::splat(28.0))
+                                                .corner_radius(6);
+                                        if active {
+                                            b = b.fill(p.accent.gamma_multiply(0.25));
+                                        }
+                                        if ui.add(b).clicked() {
+                                            s.wm_pos = idx;
+                                        }
+                                    }
+                                });
+                            }
+                            ui.add_space(4.0);
+                            capsule_slider(ui, "边距", &mut s.wm_margin, 0..=20, " %", p);
+                            switch(ui, "平铺", &mut s.wm_tile, p);
+                            if s.wm_tile {
+                                capsule_slider(ui, "间距", &mut s.wm_gap, 0..=300, " %", p);
+                            }
+                        });
+                    }
 
                     ui.add_space(16.0);
                 });

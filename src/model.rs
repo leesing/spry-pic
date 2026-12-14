@@ -349,6 +349,16 @@ pub struct Settings {
     pub wm_tile: bool,
     /// 平铺间距：文字高度的百分比
     pub wm_gap: u32,
+    /// 0 = 文字，1 = 图片
+    pub wm_kind: u32,
+    /// 水印图片路径
+    pub wm_image: String,
+    /// 图片水印宽度占原图宽度的百分比
+    pub wm_img_scale: u32,
+    /// 颜色 0xRRGGBB
+    pub wm_color: u32,
+    /// 旋转角度（度）
+    pub wm_angle: u32,
     pub keep_exif: bool,
     pub concurrency: u32,
 }
@@ -383,6 +393,11 @@ impl Default for Settings {
             wm_margin: 3,
             wm_tile: false,
             wm_gap: 60,
+            wm_kind: 0,
+            wm_image: String::new(),
+            wm_img_scale: 20,
+            wm_color: 0xFFFFFF,
+            wm_angle: 0,
             keep_exif: true,
             concurrency: 4,
         }
