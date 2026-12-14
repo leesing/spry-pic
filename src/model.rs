@@ -329,6 +329,8 @@ pub struct Settings {
     pub naming: Naming,
     /// 「原文件名」时的后缀，用户可改
     pub suffix: String,
+    /// 文件名模板，支持 {name} {suffix} {index} {date} {width} {height} {foldername}
+    pub name_template: String,
     pub keep_exif: bool,
     pub concurrency: u32,
 }
@@ -353,6 +355,7 @@ impl Default for Settings {
             conflict: Conflict::Suffix,
             naming: Naming::Keep,
             suffix: String::from("_min"),
+            name_template: String::from("{name}{suffix}"),
             keep_exif: true,
             concurrency: 4,
         }

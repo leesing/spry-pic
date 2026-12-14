@@ -503,6 +503,11 @@ fn apply_env(s: &mut Settings, k: &str, v: &str) {
         }
         "naming" => s.naming = Naming::of_key(v),
         "suffix" => s.suffix = crate::model::clean_suffix(v),
+        "name_template" => {
+            if !v.is_empty() {
+                s.name_template = v.to_string();
+            }
+        }
         "concurrency" => {
             if let Ok(n) = v.parse::<u32>() {
                 s.concurrency = n.clamp(1, 16);
@@ -664,6 +669,7 @@ fn render(store: &Store) -> String {
     out.push_str(&format!("conflict={}\n", key_of_conflict(s.conflict)));
     out.push_str(&format!("naming={}\n", s.naming.key()));
     out.push_str(&format!("suffix={}\n", s.suffix.trim()));
+    out.push_str(&format!("name_template={}\n", s.name_template.trim()));
     out.push_str(&format!("concurrency={}\n", s.concurrency));
     out.push_str(&format!("keep_exif={}\n", s.keep_exif));
 

@@ -676,7 +676,86 @@ fn finish_target(
 
 // ---------------------------------------------------------------- 输出路径
 
-fn output_path(src: &Path, s: &Settings, fmt: Format, seq: usize) -> Result<(PathBuf, bool), String> {
+
+/// 把文件名模板展开成主文件名（不含扩展名）。
+///
+/// 支持的占位符：`{name}` 原名、`{suffix}` 后缀、`{index}` 序号、
+/// `{date}` 拍摄/修改日期、`{width}` `{height}` 输出尺寸、`{foldername}` 目录名。
+fn expand_template(
+    tpl: &str,
+    src: &Path,
+    s: &Settings,
+    seq: usize,
+    dims: (u32, u32),
+) -> String {
+    let stem = src
+        .file_stem()
+        .map(|x| x.to_string_lossy().to_string())
+        .unwrap_or_else(|| String::from("image"));
+    let n = seq.max(1);
+
+    // 日期：优先取源文件修改时间，拿不到就用当前时间
+    let stamp = std::fs::metadata(src)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        });
+    let date = ymd(stamp);
+
+    let mut out = tpl.to_string();
+    out = out.replace("{name}", &stem);
+    out = out.replace("{suffix}", &clean_suffix(&s.suffix));
+    out = out.replace("{index}", &format!("{n:03}"));
+    out = out.replace("{date}", &date);
+    out = out.replace("{width}", &dims.0.to_string());
+    out = out.replace("{height}", &dims.1.to_string());
+    out = out.replace("{foldername}", &folder_name(src));
+    // 模板可能带子目录/非法字符：压平成安全文件名
+    let cleaned: String = out
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim().to_string();
+    if cleaned.is_empty() {
+        stem
+    } else {
+        cleaned
+    }
+}
+
+/// 秒级时间戳 → YYYYMMDD（不引 chrono，自己算公历）
+fn ymd(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    // Howard Hinnant 的 civil_from_days
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{:04}{:02}{:02}", y, m, d)
+}
+
+fn output_path(
+    src: &Path,
+    s: &Settings,
+    fmt: Format,
+    seq: usize,
+    dims: (u32, u32),
+) -> Result<(PathBuf, bool), String> {
     let raw_dir = s.out_dir.trim();
     let dir = if raw_dir.is_empty() || raw_dir == "与原图同目录" {
         src.parent()
@@ -695,27 +774,15 @@ fn output_path(src: &Path, s: &Settings, fmt: Format, seq: usize) -> Result<(Pat
         .unwrap_or_else(|| String::from("image"));
     let ext = fmt.ext();
 
-    // 「文件夹名 + 序号」：批次内的序号由 queue 顺序给出，撞到已有文件就往后顺延，
-    // 绝不覆盖——这条规则和「覆盖原图」互斥，所以不走 conflict 分支
-    if s.naming == Naming::FolderSeq {
-        let folder = folder_name(src);
-        // seq 从 0 传进来（单张/命令行场景）时按 1 起编
-        let mut n = seq.max(1);
-        let mut cand = dir.join(format!("{folder}-{n:03}.{ext}"));
-        while cand.exists() && n < 9999 {
-            n += 1;
-            cand = dir.join(format!("{folder}-{n:03}.{ext}"));
-        }
-        return Ok((cand, false));
-    }
+    // 文件名模板：{name}{suffix} 之类，展开后走重名策略
+    let stem = expand_template(&s.name_template, src, s, seq, dims);
 
-    let suffix = clean_suffix(&s.suffix);
     match s.conflict {
         Conflict::Suffix => {
-            let mut cand = dir.join(format!("{stem}{suffix}.{ext}"));
+            let mut cand = dir.join(format!("{stem}.{ext}"));
             let mut n = 2;
             while cand.exists() {
-                cand = dir.join(format!("{stem}{suffix}-{n}.{ext}"));
+                cand = dir.join(format!("{stem}-{n}.{ext}"));
                 n += 1;
                 if n > 999 {
                     break;
@@ -879,7 +946,12 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
     let t0 = Instant::now();
 
     let (fmt, mut note) = resolve_format(src, s.format)?;
-    let (path, skip) = output_path(src, s, fmt, seq)?;
+    // 先拿源图尺寸算目标尺寸：{width}/{height} 占位符要用
+    let src_dims = image::image_dimensions(src).unwrap_or((0, 0));
+    let out_dims = crate::model::target_dims(s, src_dims.0, src_dims.1)
+        .map(|d| (d.w, d.h))
+        .unwrap_or(src_dims);
+    let (path, skip) = output_path(src, s, fmt, seq, out_dims)?;
     if skip {
         return Ok(Outcome {
             out_path: path,

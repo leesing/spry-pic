@@ -2523,62 +2523,55 @@ impl App {
                         }
                     }
                     ui.add_space(2.0);
-                    if let Some(v) = segmented(ui, s.naming, &Naming::ALL.map(|n| (n, n.label())), p) {
-                        s.naming = v;
-                    }
+                    // 文件名模板：一个输入框 + 占位符胶囊，点胶囊就把它插到末尾
+                    ui.label(RichText::new("文件名模板").size(12.0).color(p.text_dim));
+                    ui.add_space(2.0);
+                    ui.add(
+                        line_edit(&mut s.name_template, ui.available_width())
+                            .hint_text("{name}{suffix}"),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for tok in [
+                            "{name}",
+                            "{suffix}",
+                            "{index}",
+                            "{date}",
+                            "{width}",
+                            "{height}",
+                            "{foldername}",
+                        ] {
+                            if preset(ui, tok, false, p).clicked() {
+                                s.name_template.push_str(tok);
+                            }
+                        }
+                    });
 
-                    match s.naming {
-                        Naming::Keep => {
-                            ui.add_space(2.0);
-                            hrow(ui, 30.0, |ui| {
-                                ui.label(RichText::new("后缀").size(13.0).color(p.text_dim));
-                                ui.add(line_edit(&mut s.suffix, 90.0).hint_text("_min"));
-                                ui.label(
-                                    RichText::new(format!(
-                                        "例：{}.jpg",
-                                        clean_suffix(&s.suffix)
-                                    ))
-                                    .size(12.0)
-                                    .color(p.text_dim.gamma_multiply(0.8)),
-                                );
-                            });
-                            hrow(ui, 30.0, |ui| {
-                                ui.label(RichText::new("重名时").size(13.0).color(p.text_dim));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    egui::ComboBox::from_id_salt("conflict")
-                                        .selected_text(s.conflict.label())
-                                        .width(140.0)
-                                        .show_ui(ui, |ui| {
-                                            for c in Conflict::ALL {
-                                                ui.selectable_value(&mut s.conflict, c, c.label());
-                                            }
-                                        });
+                    // 后缀（模板里用到 {suffix} 才生效）
+                    hrow(ui, 30.0, |ui| {
+                        ui.label(RichText::new("后缀").size(13.0).color(p.text_dim));
+                        ui.add(line_edit(&mut s.suffix, 90.0).hint_text("_min"));
+                        let sample = sample_name(&s, self.items.get(self.selected));
+                        ui.label(
+                            RichText::new(format!("例：{sample}"))
+                                .size(12.0)
+                                .color(p.text_dim.gamma_multiply(0.8)),
+                        );
+                    });
+                    hrow(ui, 30.0, |ui| {
+                        ui.label(RichText::new("重名时").size(13.0).color(p.text_dim));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            egui::ComboBox::from_id_salt("conflict")
+                                .selected_text(s.conflict.label())
+                                .width(140.0)
+                                .show_ui(ui, |ui| {
+                                    for c in Conflict::ALL {
+                                        ui.selectable_value(&mut s.conflict, c, c.label());
+                                    }
                                 });
-                            });
-                        }
-                        Naming::FolderSeq => {
-                            let folder = self
-                                .items
-                                .get(self.selected)
-                                .and_then(|i| i.path.as_ref())
-                                .and_then(|x| x.parent())
-                                .and_then(|x| x.file_name())
-                                .map(|x| x.to_string_lossy().to_string())
-                                .unwrap_or_else(|| String::from("文件夹名"));
-                            // 文件夹名可能很长，示例里截一下，否则会把面板撑破
-                            let shown: String = folder.chars().take(14).collect();
-                            let shown = if folder.chars().count() > 14 {
-                                format!("{shown}…")
-                            } else {
-                                shown
-                            };
-                            ui.label(
-                                RichText::new(format!("例：{shown}-001.jpg，依次编号"))
-                                    .size(13.0)
-                                    .color(p.text_dim),
-                            );
-                        }
-                    }
+                        });
+                    });
 
                     // 覆盖原图是唯一不可撤销的选项，给它一块醒目的警示
                     if s.conflict == Conflict::Overwrite {
@@ -3268,6 +3261,55 @@ impl eframe::App for App {
 }
 
 // ---------------- 辅助函数 ----------------
+
+
+/// 模板示例：用当前选中图（没有就用占位值）算出「实际会生成的文件名」
+fn sample_name(s: &Settings, item: Option<&QueueItem>) -> String {
+    let stem = item
+        .map(|i| i.name.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or_else(|| i.name.clone()))
+        .unwrap_or_else(|| String::from("corpus-001"));
+    let folder = item
+        .and_then(|i| i.path.as_ref())
+        .and_then(|p| p.parent())
+        .and_then(|p| p.file_name())
+        .map(|x| x.to_string_lossy().to_string())
+        .unwrap_or_else(|| String::from("pics"));
+    let (w, h) = item
+        .and_then(|i| i.dims)
+        .or(Some((1920, 1080)))
+        .unwrap();
+    let mut out = s.name_template.clone();
+    out = out.replace("{name}", &stem);
+    out = out.replace("{suffix}", &clean_suffix(&s.suffix));
+    out = out.replace("{index}", "001");
+    out = out.replace("{date}", "20241214");
+    out = out.replace("{width}", &w.to_string());
+    out = out.replace("{height}", &h.to_string());
+    out = out.replace("{foldername}", &folder);
+    let cleaned: String = out
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').to_string();
+    if cleaned.is_empty() {
+        stem
+    } else {
+        format!("{cleaned}{}", ext_for_sample(s))
+    }
+}
+
+/// 示例用的扩展名
+fn ext_for_sample(s: &Settings) -> &'static str {
+    match s.format {
+        OutFormat::Jpeg => ".jpg",
+        OutFormat::Png => ".png",
+        OutFormat::Webp => ".webp",
+        _ => ".jpg",
+    }
+}
 
 fn pref_of(mode: ThemeMode) -> egui::ThemePreference {
     match mode {
