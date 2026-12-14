@@ -2047,6 +2047,23 @@ impl App {
                     ui.set_max_width((ui.available_width() - 12.0).max(120.0));
                     ui.add_space(12.0);
 
+                    // 选项卡放在面板最顶部（下划线式，和参数里的胶囊分段区分开）
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 40.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if tab_button(ui, "压缩", self.right_tab == 0, p).clicked() {
+                                self.right_tab = 0;
+                            }
+                            if tab_button(ui, "水印", self.right_tab == 1, p).clicked() {
+                                self.right_tab = 1;
+                            }
+                        },
+                    );
+                    ui.separator();
+                    ui.add_space(8.0);
+
                     // 标题行用定高容器：左边 16 号粗字、右边 32 高的幽灵按钮，
                     // 直接 horizontal 会按「先加进来的那行」定基线，差一两像素
                     ui.allocate_ui_with_layout(
@@ -2066,18 +2083,6 @@ impl App {
                         },
                     );
                     ui.add_space(6.0);
-
-                    // ---------- 选项卡：压缩 / 水印 ----------
-                    ui.add_space(2.0);
-                    if let Some(v) = segmented(
-                        ui,
-                        self.right_tab,
-                        &[(0u8, "压缩"), (1u8, "水印")],
-                        p,
-                    ) {
-                        self.right_tab = v;
-                    }
-                    ui.add_space(4.0);
 
                     if self.right_tab == 0 {
                     // ---------- 预设 ----------
@@ -2651,6 +2656,20 @@ impl App {
                         switch(ui, "启用水印", &mut s.wm_on, p).on_hover_text(
                             "文字水印支持 {name} {date} 占位符",
                         );
+                        if s.wm_on {
+                            ui.add_space(2.0);
+                            switch(ui, "只加水印，不压缩", &mut s.wm_only, p).on_hover_text(
+                                "忽略压缩参数：不改尺寸、不改格式、按最高质量重编码",
+                            );
+                            if s.wm_only {
+                                ui.label(
+                                    RichText::new("压缩参数页的设置这次不会生效")
+                                        .size(11.0)
+                                        .color(p.warn),
+                                );
+                            }
+                            ui.add_space(4.0);
+                        }
                         ui.add_enabled_ui(s.wm_on, |ui| {
                             ui.add_space(2.0);
                             if let Some(v) = segmented(

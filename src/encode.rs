@@ -948,7 +948,10 @@ pub fn run(src: &Path, s: &Settings) -> Result<Outcome, String> {
 pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
     let t0 = Instant::now();
 
-    let (fmt, mut note) = resolve_format(src, s.format)?;
+    // 只加水印：格式跟原图走，压缩参数全部忽略
+    let wm_only = s.wm_on && s.wm_only;
+    let want_fmt = if wm_only { crate::model::OutFormat::Keep } else { s.format };
+    let (fmt, mut note) = resolve_format(src, want_fmt)?;
     // 先拿源图尺寸算目标尺寸：{width}/{height} 占位符要用
     let src_dims = image::image_dimensions(src).unwrap_or((0, 0));
     let out_dims = crate::model::target_dims(s, src_dims.0, src_dims.1)
@@ -974,12 +977,16 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
     let (sw, sh) = img.dimensions();
     // PNG 是无损的：锐化只会给平涂图形和截图加噪点、把体积推上去，收益极小
     let want_sharpen = s.sharpen && fmt != Format::Png;
-    let (img, resized, kept_original) = match target_dims(s, sw, sh) {
+    let (img, resized, kept_original) = if wm_only {
+        (img, false, false)
+    } else {
+        match target_dims(s, sw, sh) {
         Some(d) if d.changed_from(sw, sh) => {
             (resize_quality(img, d.w, d.h, want_sharpen), true, false)
         }
         Some(d) => (img, false, d.kept_original),
         None => (img, false, false),
+        }
     };
 
     // 水印：画在缩放之后、编码之前（EXIF 方向已经摆正）
@@ -989,7 +996,23 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         img
     };
 
-    let enc = match s.mode {
+    let enc = if wm_only {
+        // 只加水印：不缩放、不改格式、按最高质量重编码
+        let q: u8 = match fmt {
+            Format::Png => 100,
+            _ => 100,
+        };
+        let (w, h) = img.dimensions();
+        let (bytes, colors) = encode_full(&img, fmt, q)?;
+        Encoded {
+            bytes,
+            quality: q,
+            colors,
+            dims: (w, h),
+            note: Some(String::from("只加水印，不压缩")),
+        }
+    } else {
+        match s.mode {
         CompressMode::TargetSize => {
             // 原图本身就没超预算：直接沿用原文件，一个像素都不动
             let asked = (s.target_kb as u64) * 1024;
@@ -1023,6 +1046,7 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
                 dims: (w, h),
                 note: None,
             }
+        }
         }
     };
 

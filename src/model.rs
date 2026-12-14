@@ -359,6 +359,8 @@ pub struct Settings {
     pub wm_color: u32,
     /// 旋转角度（度）
     pub wm_angle: u32,
+    /// 只加水印、不压缩（忽略压缩参数，按原格式最高质量重编码）
+    pub wm_only: bool,
     pub keep_exif: bool,
     pub concurrency: u32,
 }
@@ -398,6 +400,7 @@ impl Default for Settings {
             wm_img_scale: 20,
             wm_color: 0xFFFFFF,
             wm_angle: 0,
+            wm_only: false,
             keep_exif: true,
             concurrency: 4,
         }

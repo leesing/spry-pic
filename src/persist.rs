@@ -553,6 +553,7 @@ fn apply_env(s: &mut Settings, k: &str, v: &str) {
                 s.wm_color = n & 0xFFFFFF;
             }
         }
+        "wm_only" => s.wm_only = v == "true",
         "wm_angle" => {
             if let Ok(n) = v.parse::<u32>() {
                 s.wm_angle = n % 360;
@@ -734,6 +735,7 @@ fn render(store: &Store) -> String {
     out.push_str(&format!("wm_img_scale={}\n", s.wm_img_scale));
     out.push_str(&format!("wm_color={:06X}\n", s.wm_color));
     out.push_str(&format!("wm_angle={}\n", s.wm_angle));
+    out.push_str(&format!("wm_only={}\n", s.wm_only));
 
     for p in &store.custom {
         out.push_str(&format!("\n[preset:{}]\n", p.name.trim()));

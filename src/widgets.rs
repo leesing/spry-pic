@@ -316,6 +316,41 @@ pub fn line_edit(text: &mut String, width: f32) -> egui::TextEdit<'_> {
         .margin(egui::Margin::symmetric(6, 5))
 }
 
+
+/// 下划线式选项卡：文字 + 激活时底下一道 2.5px 主题色横线。
+/// 和胶囊式分段控件区分开，免得被当成普通参数。
+pub fn tab_button(ui: &mut Ui, label: &str, active: bool, p: Palette) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), crate::theme::bold_font(14.5), if active { p.text } else { p.text_dim });
+    let w = galley.size().x + 28.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 38.0), Sense::click());
+    let fg = if active { p.text } else if resp.hovered() { p.text } else { p.text_dim };
+    ui.painter().galley(
+        Pos2::new(rect.left() + 14.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    let y = rect.bottom() - 3.0;
+    if active {
+        ui.painter().hline(
+            rect.left() + 10.0..=rect.right() - 10.0,
+            y,
+            Stroke::new(2.5, p.accent),
+        );
+    } else if resp.hovered() {
+        ui.painter().hline(
+            rect.left() + 10.0..=rect.right() - 10.0,
+            y,
+            Stroke::new(2.0, p.accent.gamma_multiply(0.35)),
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
 pub fn status_dot(ui: &mut Ui, fg: Color32, bg: Color32, icon: Option<Icon>) -> Response {
     let size = Vec2::splat(20.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
