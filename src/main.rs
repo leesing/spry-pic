@@ -2063,7 +2063,8 @@ impl App {
                     // 钉住滚动位置：开关展开让内容变高时，视口不跟着位移
                     .vertical_scroll_offset(self.panel_scroll)
                     .show(ui, |ui| {
-                    // 滚动条常驻后宽度已经稳定，不再额外缩进——右侧贴边更省空间
+                    // 滚动条常驻后内容右侧要留一点白，否则控件贴着滚动条
+                    ui.set_max_width((ui.available_width() - 12.0).max(120.0));
                     ui.add_space(12.0);
 
                     // 标题行用定高容器：左边 16 号粗字、右边 32 高的幽灵按钮，

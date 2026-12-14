@@ -142,7 +142,34 @@ fn make_thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let t = img.thumbnail(THUMB_EDGE, THUMB_EDGE);
     let rgba = t.to_rgba8();
     let (w, h) = rgba.dimensions();
-    Some((w, h, rgba.into_raw()))
+
+    // 界面里缩略图是按 cover 铺进正方形的，这里先裁成正方形，
+    // 再把圆角直接烤进 alpha：只在界面上用 corner_radius 遮罩时，
+    // 边缘按屏幕像素走，44px 下锯齿明显；在 128px 源图上做好抗锯齿，
+    // 缩放下来就平滑了。
+    let side = w.min(h).max(1);
+    let x0 = (w - side) / 2;
+    let y0 = (h - side) / 2;
+    let radius = (side as f32) * 0.14;
+    let raw = rgba.as_raw();
+    let mut out = vec![0u8; (side * side * 4) as usize];
+    for yy in 0..side {
+        for xx in 0..side {
+            let src_i = (((y0 + yy) * w + (x0 + xx)) * 4) as usize;
+            let dst_i = ((yy * side + xx) * 4) as usize;
+            out[dst_i..dst_i + 3].copy_from_slice(&raw[src_i..src_i + 3]);
+
+            let fx = xx as f32 + 0.5;
+            let fy = yy as f32 + 0.5;
+            // 把像素投到圆角矩形的内侧：角区得到圆弧距离，边/中间得到 0
+            let cx = fx.clamp(radius, side as f32 - radius);
+            let cy = fy.clamp(radius, side as f32 - radius);
+            let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+            let cov = (radius - d + 0.5).clamp(0.0, 1.0);
+            out[dst_i + 3] = (raw[src_i + 3] as f32 * cov).round() as u8;
+        }
+    }
+    Some((side, side, out))
 }
 
 /// 读 EXIF 方向后换算成显示用的宽高（竖拍照片会交换宽高）
