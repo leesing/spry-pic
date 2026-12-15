@@ -274,6 +274,8 @@ struct App {
     right_tab: u8,
     /// 右栏底部「输出」区是否展开（默认收起成一行摘要）
     out_open: bool,
+    /// 切换选项卡的时间，用来做淡入
+    tab_fade_at: Option<Instant>,
     /// 预览缩放（1.0 = 适应窗口）
     zoom: f32,
     /// 预览平移
@@ -405,6 +407,7 @@ impl App {
             panel_scroll: 0.0,
             right_tab: 0,
             out_open: false,
+            tab_fade_at: None,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             epoch: 0,
@@ -686,7 +689,11 @@ impl App {
         self.progress = 0.0;
         self.started_at = Some(Instant::now());
         self.preview_for = None;
-        self.toast = format!("正在压缩 {} 张…", jobs.len());
+        self.toast = if settings.wm_only {
+            format!("正在加水印 {} 张…", jobs.len())
+        } else {
+            format!("正在压缩 {} 张…", jobs.len())
+        };
 
         let workers = settings.concurrency as usize;
         self.pool = Some(Pool::spawn(jobs, workers, ctx.clone()));
@@ -1180,10 +1187,25 @@ impl App {
                     // ---- 右：打开输出目录 + 主按钮 ----
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
+                        let wm = self.settings.wm_on || self.settings.wm_only;
+                        let only_wm = self.settings.wm_only;
                         let (label, icon) = if running {
                             ("停止", Some(Icon::Stop))
                         } else if restart {
-                            ("重新压缩", Some(Icon::Play))
+                            (
+                                if only_wm {
+                                    "重新加水印"
+                                } else if wm {
+                                    "重新处理"
+                                } else {
+                                    "重新压缩"
+                                },
+                                Some(Icon::Play),
+                            )
+                        } else if only_wm {
+                            ("开始加水印", Some(Icon::Play))
+                        } else if wm {
+                            ("开始压缩+水印", Some(Icon::Play))
                         } else {
                             ("开始压缩", Some(Icon::Play))
                         };
@@ -1696,7 +1718,7 @@ impl App {
                                 ui.interact(row_rect, ui.scope_id().with(("row", i)), Sense::click());
                             // 斑马纹：奇数行铺一层极淡的底，整块铺满（不缩进、不圆角）
                             let zebra = if i % 2 == 1 {
-                                p.hover.gamma_multiply(0.30)
+                                p.hover.gamma_multiply(0.45)
                             } else {
                                 Color32::TRANSPARENT
                             };
@@ -2054,6 +2076,25 @@ impl App {
                     .resizable(false)
                     .frame(egui::Frame::new().fill(p.panel))
                     .show_inside(ui, |ui| {
+                        // 上沿分隔：加粗线 + 淡淡阴影，和上面参数区分开
+                        {
+                            let top = ui.max_rect().top();
+                            let x0 = ui.max_rect().left();
+                            let x1 = ui.max_rect().right();
+                            for i in 0..5u8 {
+                                let a = (5 - i) * 6;
+                                ui.painter().hline(
+                                    x0..=x1,
+                                    top - 1.0 - i as f32,
+                                    Stroke::new(1.0, Color32::from_black_alpha(a)),
+                                );
+                            }
+                            ui.painter().hline(
+                                x0..=x1,
+                                top,
+                                Stroke::new(1.5, p.stroke.gamma_multiply(1.6)),
+                            );
+                        }
                         let dir_label = if s.out_dir.trim().is_empty() {
                             String::from("原文件夹")
                         } else {
@@ -2062,7 +2103,16 @@ impl App {
                                 .map(|x| x.to_string_lossy().to_string())
                                 .unwrap_or_else(|| s.out_dir.clone())
                         };
-                        let sum = format!("{} · {}", dir_label, s.name_template.trim());
+                        let default_tpl = s.name_template.trim() == "{name}{suffix}";
+                        let sum = if s.out_dir.trim().is_empty() && default_tpl {
+                            String::from("默认在原文件夹，以「原文件名+后缀」保存")
+                        } else if s.out_dir.trim().is_empty() {
+                            format!("原文件夹 · {}", s.name_template.trim())
+                        } else if default_tpl {
+                            format!("{} · 原文件名+后缀", dir_label)
+                        } else {
+                            format!("{} · {}", dir_label, s.name_template.trim())
+                        };
                         ui.add_space(6.0);
                         // 标题行：自己感知点击（用 painter 画字，避免 Label 吃掉 hover）
                         let (head_rect, head) = ui.allocate_exact_size(
@@ -2080,18 +2130,32 @@ impl App {
                             g1.clone(),
                             p.text,
                         );
-                        let arrow_s = if self.out_open { "▾" } else { "▸" };
-                        let ga = ui.painter().layout_no_wrap(
-                            String::from(arrow_s),
-                            theme::font(12.0),
-                            p.text_dim,
+                        // 26px 圆圈 + 粗箭头（收起 > / 展开 v）
+                        let arrow_c = Pos2::new(head_rect.right() - 16.0, cy);
+                        let arrow_col = if head.hovered() { p.text } else { p.text_dim };
+                        ui.painter().circle_stroke(
+                            arrow_c,
+                            12.0,
+                            Stroke::new(1.4, p.stroke),
                         );
-                        let arrow_x = head_rect.right() - ga.size().x - 2.0;
-                        ui.painter().galley(
-                            Pos2::new(arrow_x, cy - ga.size().y * 0.5),
-                            ga,
-                            p.text_dim,
-                        );
+                        let chev: Vec<Pos2> = if self.out_open {
+                            vec![
+                                Pos2::new(arrow_c.x - 5.0, arrow_c.y - 2.5),
+                                Pos2::new(arrow_c.x, arrow_c.y + 2.5),
+                                Pos2::new(arrow_c.x + 5.0, arrow_c.y - 2.5),
+                            ]
+                        } else {
+                            vec![
+                                Pos2::new(arrow_c.x - 2.5, arrow_c.y - 5.0),
+                                Pos2::new(arrow_c.x + 2.5, arrow_c.y),
+                                Pos2::new(arrow_c.x - 2.5, arrow_c.y + 5.0),
+                            ]
+                        };
+                        ui.painter().add(egui::Shape::line(
+                            chev,
+                            Stroke::new(2.0, arrow_col),
+                        ));
+                        let arrow_x = arrow_c.x - 16.0;
                         // 摘要：超宽就压到箭头前面
                         let room = (arrow_x - head_rect.left() - g1.size().x - 14.0).max(20.0);
                         let sum_txt = if ui.painter().layout_no_wrap(sum.clone(), theme::font(12.0), p.text_dim).size().x > room {
@@ -2107,7 +2171,10 @@ impl App {
                         };
                         let g2 = ui.painter().layout_no_wrap(sum_txt, theme::font(12.0), p.text_dim);
                         ui.painter().galley(
-                            Pos2::new(head_rect.left() + g1.size().x + 8.0, cy - g2.size().y * 0.5),
+                            Pos2::new(
+                                head_rect.left() + g1.size().x + 8.0,
+                                cy - g2.size().y * 0.5 + 1.5,
+                            ),
                             g2,
                             p.text_dim,
                         );
@@ -2117,12 +2184,23 @@ impl App {
                         if head.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        if self.out_open {
+                        // 展开/收起都做高度过渡（animate_bool_with_time 双向）
+                        let out_anim = ui.ctx().animate_bool_with_time(
+                            ui.make_persistent_id("out-open-anim"),
+                            self.out_open,
+                            0.18,
+                        );
+                        if out_anim > 0.001 {
                             ui.add_space(2.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("out-scroll")
-                                .max_height(340.0)
+                                .max_height((340.0 * out_anim).max(1.0))
                                 .auto_shrink([false, true])
+                                .scroll_bar_visibility(if out_anim > 0.999 {
+                                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                                } else {
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                                })
                                 .show(ui, |ui| {
                                     ui.set_max_width((ui.available_width() - 12.0).max(120.0));
                                     // 保存位置 / 重命名 / 重名策略
@@ -2299,11 +2377,17 @@ impl App {
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        if tab_button(ui, "压缩", self.right_tab == 0, p).clicked() {
+                        if tab_button(ui, "压缩", self.right_tab == 0, p).clicked()
+                            && self.right_tab != 0
+                        {
                             self.right_tab = 0;
+                            self.tab_fade_at = Some(Instant::now());
                         }
-                        if tab_button(ui, "水印", self.right_tab == 1, p).clicked() {
+                        if tab_button(ui, "水印", self.right_tab == 1, p).clicked()
+                            && self.right_tab != 1
+                        {
                             self.right_tab = 1;
+                            self.tab_fade_at = Some(Instant::now());
                         }
                     },
                 );
@@ -2319,12 +2403,26 @@ impl App {
                     .id_salt("panel-scroll")
                     .auto_shrink([false, false])
                     // 滚动条常驻：内容高度变化时不再「出现/消失」，宽度就不会跳
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     // 钉住滚动位置：开关展开让内容变高时，视口不跟着位移
                     .vertical_scroll_offset(self.panel_scroll)
                     .show(ui, |ui| {
                     // 滚动条常驻后内容右侧要留一点白，否则控件贴着滚动条
                     ui.set_max_width((ui.available_width() - 12.0).max(120.0));
+                    // 切换选项卡时内容淡入
+                    let fade = match self.tab_fade_at {
+                        Some(t) => {
+                            let e = t.elapsed().as_secs_f32();
+                            if e >= 0.16 {
+                                self.tab_fade_at = None;
+                                1.0
+                            } else {
+                                0.25 + 0.75 * (e / 0.16)
+                            }
+                        }
+                        None => 1.0,
+                    };
+                    ui.set_opacity(fade);
                     ui.add_space(12.0);
 
                     // 标题行用定高容器：左边 16 号粗字、右边 32 高的幽灵按钮，
@@ -2916,6 +3014,7 @@ impl App {
                         });
                     }
 
+                    ui.set_opacity(1.0);
                     ui.add_space(16.0);
                 });
                 // 用户滚动后把新位置记下来，下一帧继续钉住
@@ -3556,6 +3655,11 @@ impl eframe::App for App {
 
         if self.phase == Phase::Running {
             ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        if let Some(t) = self.tab_fade_at {
+            if t.elapsed() < Duration::from_millis(200) {
+                ctx.request_repaint();
+            }
         } else if self.dirty_at.is_some() {
             // 等防抖到点，别让界面睡过去导致这次改动永远不落盘
             ctx.request_repaint_after(Duration::from_millis(250));
