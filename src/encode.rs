@@ -949,7 +949,7 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
     let t0 = Instant::now();
 
     // 只加水印：格式跟原图走，压缩参数全部忽略
-    let wm_only = s.wm_on && s.wm_only;
+    let wm_only = s.wm_only;
     let want_fmt = if wm_only { crate::model::OutFormat::Keep } else { s.format };
     let (fmt, mut note) = resolve_format(src, want_fmt)?;
     // 先拿源图尺寸算目标尺寸：{width}/{height} 占位符要用
@@ -990,7 +990,7 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
     };
 
     // 水印：画在缩放之后、编码之前（EXIF 方向已经摆正）
-    let img = if s.wm_on {
+    let img = if s.wm_on || s.wm_only {
         crate::watermark::apply(img, s, &src.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default())
     } else {
         img

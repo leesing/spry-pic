@@ -912,6 +912,8 @@ pub fn compare_view(
     split: &mut f32,
     zoom: &mut f32,
     pan: &mut Vec2,
+    // 只加水印模式：显示单张（右侧贴图），不出对比线、角标
+    single: bool,
     p: Palette,
 ) -> Response {
     let avail = Vec2::new(
@@ -940,7 +942,13 @@ pub fn compare_view(
 
             let x = img_rect.left() + img_rect.width() * *split;
             let full_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            let right = out.unwrap_or(tex);
 
+            if single {
+                // 只加水印：整张显示（右侧贴图本身就是带水印的原图）
+                ui.painter()
+                    .image(right.id(), img_rect, full_uv, Color32::WHITE);
+            } else {
             // 左：原图
             ui.painter().image(
                 tex.id(),
@@ -949,7 +957,6 @@ pub fn compare_view(
                 Color32::WHITE,
             );
             // 右：编码结果（还没有结果时先显示原图）
-            let right = out.unwrap_or(tex);
             ui.painter().image(
                 right.id(),
                 Rect::from_min_max(Pos2::new(x, img_rect.min.y), img_rect.max),
@@ -997,6 +1004,7 @@ pub fn compare_view(
                     Stroke::NONE,
                 ));
             }
+            } // end !single
 
             ui.set_clip_rect(prev_clip);
 
@@ -1035,21 +1043,25 @@ pub fn compare_view(
             if resp.dragged() {
                 if zoomed {
                     *pan += resp.drag_delta();
-                } else if let Some(pos) = resp.interact_pointer_pos() {
-                    *split = ((pos.x - img_rect.left()) / img_rect.width()).clamp(0.0, 1.0);
+                } else if !single {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        *split = ((pos.x - img_rect.left()) / img_rect.width()).clamp(0.0, 1.0);
+                    }
                 }
             }
             if resp.hovered() || resp.dragged() {
-                ui.ctx().set_cursor_icon(if zoomed {
-                    CursorIcon::Grab
-                } else {
-                    CursorIcon::ResizeHorizontal
-                });
+                if zoomed {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                } else if !single {
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                }
             }
 
             // ---- 底部操作提示（居中）----
             let tip = if *zoom > 1.001 {
                 format!("滚轮缩放 · 拖动平移 · {:.1}×  ·  双击复位", *zoom)
+            } else if single {
+                String::from("滚轮缩放查看细节")
             } else {
                 String::from("滚轮缩放 · 拖动平移 · 拖动中间线对比")
             };

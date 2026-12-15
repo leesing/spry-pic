@@ -238,7 +238,7 @@ impl PreviewWorker {
                 // 还没压缩结果 + 开了水印：右侧先显示带水印的原图
                 if out.is_none() {
                     if let (Some(wm), Some((w, h, rgba))) = (&job.wm, &src) {
-                        if wm.wm_on {
+                        if wm.wm_on || wm.wm_only {
                             let img = image::DynamicImage::ImageRgba8(
                                 image::RgbaImage::from_raw(*w, *h, rgba.clone())
                                     .expect("preview rgba"),

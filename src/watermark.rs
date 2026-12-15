@@ -12,7 +12,8 @@ struct Stamp {
 
 /// 把水印画到图片上。返回画好的图（没开水印直接原样返回）。
 pub fn apply(img: DynamicImage, s: &Settings, stem: &str) -> DynamicImage {
-    if !s.wm_on {
+    // 「只加水印」隐含开启水印，避免出现 wm_only=true 而 wm_on=false 的无效组合
+    if !s.wm_on && !s.wm_only {
         return img;
     }
     let stamp = if s.wm_kind == 1 {

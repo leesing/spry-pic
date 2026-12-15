@@ -514,7 +514,6 @@ fn apply_env(s: &mut Settings, k: &str, v: &str) {
             }
         }
         "keep_exif" => s.keep_exif = v == "true",
-        "wm_on" => s.wm_on = v == "true",
         "wm_text" => s.wm_text = v.to_string(),
         "wm_size" => {
             if let Ok(n) = v.parse::<u32>() {
@@ -553,7 +552,6 @@ fn apply_env(s: &mut Settings, k: &str, v: &str) {
                 s.wm_color = n & 0xFFFFFF;
             }
         }
-        "wm_only" => s.wm_only = v == "true",
         "wm_angle" => {
             if let Ok(n) = v.parse::<u32>() {
                 s.wm_angle = n % 360;
@@ -722,7 +720,8 @@ fn render(store: &Store) -> String {
     out.push_str(&format!("name_template={}\n", s.name_template.trim()));
     out.push_str(&format!("concurrency={}\n", s.concurrency));
     out.push_str(&format!("keep_exif={}\n", s.keep_exif));
-    out.push_str(&format!("wm_on={}\n", s.wm_on));
+    // 水印开关不记住：每次启动默认关闭
+    out.push_str("wm_on=false\n");
     out.push_str(&format!("wm_text={}\n", s.wm_text.trim()));
     out.push_str(&format!("wm_size={}\n", s.wm_size));
     out.push_str(&format!("wm_opacity={}\n", s.wm_opacity));
@@ -735,7 +734,7 @@ fn render(store: &Store) -> String {
     out.push_str(&format!("wm_img_scale={}\n", s.wm_img_scale));
     out.push_str(&format!("wm_color={:06X}\n", s.wm_color));
     out.push_str(&format!("wm_angle={}\n", s.wm_angle));
-    out.push_str(&format!("wm_only={}\n", s.wm_only));
+    out.push_str("wm_only=false\n");
 
     for p in &store.custom {
         out.push_str(&format!("\n[preset:{}]\n", p.name.trim()));

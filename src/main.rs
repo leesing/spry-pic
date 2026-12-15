@@ -272,6 +272,8 @@ struct App {
     panel_scroll: f32,
     /// 右栏选项卡：0 压缩 / 1 水印
     right_tab: u8,
+    /// 右栏底部「输出」区是否展开（默认收起成一行摘要）
+    out_open: bool,
     /// 预览缩放（1.0 = 适应窗口）
     zoom: f32,
     /// 预览平移
@@ -402,6 +404,7 @@ impl App {
             preview_rx,
             panel_scroll: 0.0,
             right_tab: 0,
+            out_open: false,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             epoch: 0,
@@ -876,10 +879,27 @@ impl App {
         if self.preview_for == Some(key) {
             return;
         }
+        // 只是水印参数变了（同一张图、同一个输出状态）：不要清空旧纹理，
+        // 新图回来之前继续显示旧的，否则拖滑块时预览会一直白屏
+        let same_item = self
+            .preview_for
+            .map_or(false, |k| k.0 == key.0 && k.1 == key.1);
+        // 正在拖滑块/按住鼠标时不重新解码，等松手再做（否则每次都排队解码）
+        let dragging = self
+            .preview_for
+            .is_some()
+            && same_item
+            && _ctx.input(|i| i.pointer.any_down());
+        if dragging {
+            _ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            return;
+        }
         self.preview_for = Some(key);
-        self.preview_tex = None;
-        self.out_tex = None;
-        self.preview_dims = None;
+        if !same_item {
+            self.preview_tex = None;
+            self.out_tex = None;
+            self.preview_dims = None;
+        }
 
         let Some(item) = self.items.get(self.selected) else {
             return;
@@ -2029,6 +2049,266 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(12, 0)),
             )
             .show(ui, |ui| {
+                // ---- 固定底栏：输出设置（压缩 / 水印共用）----
+                egui::Panel::bottom("settings-output")
+                    .resizable(false)
+                    .frame(egui::Frame::new().fill(p.panel))
+                    .show_inside(ui, |ui| {
+                        let dir_label = if s.out_dir.trim().is_empty() {
+                            String::from("原文件夹")
+                        } else {
+                            Path::new(s.out_dir.trim())
+                                .file_name()
+                                .map(|x| x.to_string_lossy().to_string())
+                                .unwrap_or_else(|| s.out_dir.clone())
+                        };
+                        let sum = format!("{} · {}", dir_label, s.name_template.trim());
+                        ui.add_space(6.0);
+                        // 标题行：自己感知点击（用 painter 画字，避免 Label 吃掉 hover）
+                        let (head_rect, head) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 30.0),
+                            Sense::click(),
+                        );
+                        let cy = head_rect.center().y;
+                        let g1 = ui.painter().layout_no_wrap(
+                            String::from("输出"),
+                            theme::bold_font(14.0),
+                            p.text,
+                        );
+                        ui.painter().galley(
+                            Pos2::new(head_rect.left(), cy - g1.size().y * 0.5),
+                            g1.clone(),
+                            p.text,
+                        );
+                        let arrow_s = if self.out_open { "▾" } else { "▸" };
+                        let ga = ui.painter().layout_no_wrap(
+                            String::from(arrow_s),
+                            theme::font(12.0),
+                            p.text_dim,
+                        );
+                        let arrow_x = head_rect.right() - ga.size().x - 2.0;
+                        ui.painter().galley(
+                            Pos2::new(arrow_x, cy - ga.size().y * 0.5),
+                            ga,
+                            p.text_dim,
+                        );
+                        // 摘要：超宽就压到箭头前面
+                        let room = (arrow_x - head_rect.left() - g1.size().x - 14.0).max(20.0);
+                        let sum_txt = if ui.painter().layout_no_wrap(sum.clone(), theme::font(12.0), p.text_dim).size().x > room {
+                            let mut t = sum.clone();
+                            while t.chars().count() > 1 {
+                                t.pop();
+                                let w = ui.painter().layout_no_wrap(t.clone() + "…", theme::font(12.0), p.text_dim).size().x;
+                                if w <= room { break; }
+                            }
+                            t + "…"
+                        } else {
+                            sum.clone()
+                        };
+                        let g2 = ui.painter().layout_no_wrap(sum_txt, theme::font(12.0), p.text_dim);
+                        ui.painter().galley(
+                            Pos2::new(head_rect.left() + g1.size().x + 8.0, cy - g2.size().y * 0.5),
+                            g2,
+                            p.text_dim,
+                        );
+                        if head.clicked() {
+                            self.out_open = !self.out_open;
+                        }
+                        if head.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if self.out_open {
+                            ui.add_space(2.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("out-scroll")
+                                .max_height(340.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.set_max_width((ui.available_width() - 12.0).max(120.0));
+                                    // 保存位置 / 重命名 / 重名策略
+                    // ---------- 保存位置 ----------
+                    section_label(ui, "保存位置", p);
+                    let same = s.out_dir.trim().is_empty();
+                    if let Some(v) = segmented(
+                        ui,
+                        same,
+                        &[(true, "原文件夹"), (false, "指定文件夹")],
+                        p,
+                    ) {
+                        if v {
+                            s.out_dir.clear();
+                        } else if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            s.out_dir = dir.display().to_string();
+                        }
+                    }
+                    if !s.out_dir.trim().is_empty() {
+                        ui.add_space(4.0);
+                        hrow(ui, 30.0, |ui| {
+                            ui.add(line_edit(&mut s.out_dir, ui.available_width() - 54.0));
+                            if ghost_button(ui, "选择", 48.0, p).clicked() {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    s.out_dir = dir.display().to_string();
+                                }
+                            }
+                        });
+                    }
+                    // 输出目录写不进去时常驻红字提示：Windows 的「受控文件夹访问」
+                    // 会拦未签名程序写用户目录，等压完才报错太晚
+                    {
+                        let probe_dir = {
+                            let d = s.out_dir.trim();
+                            if !d.is_empty() && d != "与原图同目录" {
+                                Some(PathBuf::from(d))
+                            } else {
+                                self.items
+                                    .iter()
+                                    .filter_map(|i| i.path.as_ref())
+                                    .next()
+                                    .and_then(|p| p.parent())
+                                    .map(|d| d.to_path_buf())
+                            }
+                        };
+                        if let Some(dir) = probe_dir {
+                            if !self.out_writable(&dir) {
+                                ui.label(
+                                    RichText::new("这个位置写不进去（受控文件夹访问 / 权限），压缩会失败")
+                                        .size(13.0)
+                                        .color(p.bad),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if preset(ui, "改到程序目录", false, p)
+                                        .on_hover_text("在程序旁边建一个「输出」文件夹，那个位置通常允许写")
+                                        .clicked()
+                                    {
+                                        if let Some(dir) = std::env::current_exe()
+                                            .ok()
+                                            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                                        {
+                                            s.out_dir =
+                                                dir.join("输出").display().to_string();
+                                            self.out_probe = None;
+                                        }
+                                    }
+                                    ui.label(
+                                        RichText::new("或在安全中心允许本程序")
+                                            .size(12.0)
+                                            .color(p.text_dim),
+                                    );
+                                });
+                            }
+                        }
+                    }
+                    ui.add_space(2.0);
+                    // 文件名模板：一个输入框 + 占位符胶囊，点胶囊就把它插到末尾
+                    ui.label(RichText::new("重命名格式").size(12.0).color(p.text_dim));
+                    ui.add_space(2.0);
+                    ui.add(
+                        line_edit(&mut s.name_template, ui.available_width())
+                            .hint_text("{name}{suffix}"),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for (tok, tip) in [
+                            ("{name}", "原文件名（不含扩展名）"),
+                            ("{suffix}", "后缀输入框里的内容，如 _min"),
+                            ("{index}", "批次序号，位数随队列规模自动扩展"),
+                            ("{date}", "源文件修改日期，形如 20241214"),
+                            ("{width}", "缩放后的宽度（像素）"),
+                            ("{height}", "缩放后的高度（像素）"),
+                            ("{foldername}", "源文件所在文件夹名"),
+                        ] {
+                            // 已包含在模板里就高亮，再点一次移除
+                            let on = s.name_template.contains(tok);
+                            if preset(ui, tok, on, p)
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                if on {
+                                    s.name_template = s.name_template.replace(tok, "");
+                                } else {
+                                    s.name_template.push_str(tok);
+                                }
+                            }
+                        }
+                    });
+
+                    // 后缀（模板里用到 {suffix} 才生效）
+                    hrow(ui, 30.0, |ui| {
+                        ui.label(RichText::new("后缀").size(13.0).color(p.text_dim));
+                        ui.add(line_edit(&mut s.suffix, 90.0).hint_text("_min"));
+                    });
+                    // 示例单独一行：名字太长时中间省略，扩展名始终保留
+                    {
+                        let sample = sample_name(&s, self.items.get(self.selected));
+                        let shown = elide_name(&sample, 34);
+                        ui.label(
+                            RichText::new(format!("例：{shown}"))
+                                .size(12.0)
+                                .color(p.text_dim.gamma_multiply(0.8)),
+                        );
+                    }
+                    hrow(ui, 30.0, |ui| {
+                        ui.label(RichText::new("重名时").size(13.0).color(p.text_dim));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            egui::ComboBox::from_id_salt("conflict")
+                                .selected_text(s.conflict.label())
+                                .width(140.0)
+                                .show_ui(ui, |ui| {
+                                    for c in Conflict::ALL {
+                                        ui.selectable_value(&mut s.conflict, c, c.label());
+                                    }
+                                });
+                        });
+                    });
+
+                    // 覆盖原图是唯一不可撤销的选项，给它一块醒目的警示
+                    if s.conflict == Conflict::Overwrite {
+                        ui.add_space(6.0);
+                        egui::Frame::new()
+                            .fill(p.bad.gamma_multiply(0.14))
+                            .corner_radius(7)
+                            .inner_margin(egui::Margin::symmetric(9, 7))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("正在覆盖原图")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(p.bad),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "源文件会被直接改写，没有撤销。这项不会被记住，下次打开自动回到「加后缀另存」。",
+                                    )
+                                    .size(13.0)
+                                    .color(p.text_dim),
+                                );
+                            });
+                    }
+
+                                });
+                        }
+                        ui.add_space(6.0);
+                    });
+
+                // ---- 选项卡固定在面板顶部 ----
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 40.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if tab_button(ui, "压缩", self.right_tab == 0, p).clicked() {
+                            self.right_tab = 0;
+                        }
+                        if tab_button(ui, "水印", self.right_tab == 1, p).clicked() {
+                            self.right_tab = 1;
+                        }
+                    },
+                );
+                ui.separator();
+
                 // 只有用户自己在滚/在拖时才记录位置：否则内容变矮时 egui 把
                 // offset 夹到 0，我们照着存就会「一开关就跳回顶部」
                 let user_scrolling = ui.ctx().input(|i| {
@@ -2046,23 +2326,6 @@ impl App {
                     // 滚动条常驻后内容右侧要留一点白，否则控件贴着滚动条
                     ui.set_max_width((ui.available_width() - 12.0).max(120.0));
                     ui.add_space(12.0);
-
-                    // 选项卡放在面板最顶部（下划线式，和参数里的胶囊分段区分开）
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 40.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            if tab_button(ui, "压缩", self.right_tab == 0, p).clicked() {
-                                self.right_tab = 0;
-                            }
-                            if tab_button(ui, "水印", self.right_tab == 1, p).clicked() {
-                                self.right_tab = 1;
-                            }
-                        },
-                    );
-                    ui.separator();
-                    ui.add_space(8.0);
 
                     // 标题行用定高容器：左边 16 号粗字、右边 32 高的幽灵按钮，
                     // 直接 horizontal 会按「先加进来的那行」定基线，差一两像素
@@ -2472,172 +2735,6 @@ impl App {
                         }
                     }
 
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-
-                    // ---------- 保存位置 ----------
-                    section_label(ui, "保存位置", p);
-                    let same = s.out_dir.trim().is_empty();
-                    if let Some(v) = segmented(
-                        ui,
-                        same,
-                        &[(true, "原文件夹"), (false, "指定文件夹")],
-                        p,
-                    ) {
-                        if v {
-                            s.out_dir.clear();
-                        } else if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            s.out_dir = dir.display().to_string();
-                        }
-                    }
-                    if !s.out_dir.trim().is_empty() {
-                        ui.add_space(4.0);
-                        hrow(ui, 30.0, |ui| {
-                            ui.add(line_edit(&mut s.out_dir, ui.available_width() - 54.0));
-                            if ghost_button(ui, "选择", 48.0, p).clicked() {
-                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                    s.out_dir = dir.display().to_string();
-                                }
-                            }
-                        });
-                    }
-                    // 输出目录写不进去时常驻红字提示：Windows 的「受控文件夹访问」
-                    // 会拦未签名程序写用户目录，等压完才报错太晚
-                    {
-                        let probe_dir = {
-                            let d = s.out_dir.trim();
-                            if !d.is_empty() && d != "与原图同目录" {
-                                Some(PathBuf::from(d))
-                            } else {
-                                self.items
-                                    .iter()
-                                    .filter_map(|i| i.path.as_ref())
-                                    .next()
-                                    .and_then(|p| p.parent())
-                                    .map(|d| d.to_path_buf())
-                            }
-                        };
-                        if let Some(dir) = probe_dir {
-                            if !self.out_writable(&dir) {
-                                ui.label(
-                                    RichText::new("这个位置写不进去（受控文件夹访问 / 权限），压缩会失败")
-                                        .size(13.0)
-                                        .color(p.bad),
-                                );
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    if preset(ui, "改到程序目录", false, p)
-                                        .on_hover_text("在程序旁边建一个「输出」文件夹，那个位置通常允许写")
-                                        .clicked()
-                                    {
-                                        if let Some(dir) = std::env::current_exe()
-                                            .ok()
-                                            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                                        {
-                                            s.out_dir =
-                                                dir.join("输出").display().to_string();
-                                            self.out_probe = None;
-                                        }
-                                    }
-                                    ui.label(
-                                        RichText::new("或在安全中心允许本程序")
-                                            .size(12.0)
-                                            .color(p.text_dim),
-                                    );
-                                });
-                            }
-                        }
-                    }
-                    ui.add_space(2.0);
-                    // 文件名模板：一个输入框 + 占位符胶囊，点胶囊就把它插到末尾
-                    ui.label(RichText::new("重命名格式").size(12.0).color(p.text_dim));
-                    ui.add_space(2.0);
-                    ui.add(
-                        line_edit(&mut s.name_template, ui.available_width())
-                            .hint_text("{name}{suffix}"),
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        for (tok, tip) in [
-                            ("{name}", "原文件名（不含扩展名）"),
-                            ("{suffix}", "后缀输入框里的内容，如 _min"),
-                            ("{index}", "批次序号，位数随队列规模自动扩展"),
-                            ("{date}", "源文件修改日期，形如 20241214"),
-                            ("{width}", "缩放后的宽度（像素）"),
-                            ("{height}", "缩放后的高度（像素）"),
-                            ("{foldername}", "源文件所在文件夹名"),
-                        ] {
-                            // 已包含在模板里就高亮，再点一次移除
-                            let on = s.name_template.contains(tok);
-                            if preset(ui, tok, on, p)
-                                .on_hover_text(tip)
-                                .clicked()
-                            {
-                                if on {
-                                    s.name_template = s.name_template.replace(tok, "");
-                                } else {
-                                    s.name_template.push_str(tok);
-                                }
-                            }
-                        }
-                    });
-
-                    // 后缀（模板里用到 {suffix} 才生效）
-                    hrow(ui, 30.0, |ui| {
-                        ui.label(RichText::new("后缀").size(13.0).color(p.text_dim));
-                        ui.add(line_edit(&mut s.suffix, 90.0).hint_text("_min"));
-                    });
-                    // 示例单独一行：名字太长时中间省略，扩展名始终保留
-                    {
-                        let sample = sample_name(&s, self.items.get(self.selected));
-                        let shown = elide_name(&sample, 34);
-                        ui.label(
-                            RichText::new(format!("例：{shown}"))
-                                .size(12.0)
-                                .color(p.text_dim.gamma_multiply(0.8)),
-                        );
-                    }
-                    hrow(ui, 30.0, |ui| {
-                        ui.label(RichText::new("重名时").size(13.0).color(p.text_dim));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            egui::ComboBox::from_id_salt("conflict")
-                                .selected_text(s.conflict.label())
-                                .width(140.0)
-                                .show_ui(ui, |ui| {
-                                    for c in Conflict::ALL {
-                                        ui.selectable_value(&mut s.conflict, c, c.label());
-                                    }
-                                });
-                        });
-                    });
-
-                    // 覆盖原图是唯一不可撤销的选项，给它一块醒目的警示
-                    if s.conflict == Conflict::Overwrite {
-                        ui.add_space(6.0);
-                        egui::Frame::new()
-                            .fill(p.bad.gamma_multiply(0.14))
-                            .corner_radius(7)
-                            .inner_margin(egui::Margin::symmetric(9, 7))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("正在覆盖原图")
-                                        .size(13.0)
-                                        .strong()
-                                        .color(p.bad),
-                                );
-                                ui.label(
-                                    RichText::new(
-                                        "源文件会被直接改写，没有撤销。这项不会被记住，下次打开自动回到「加后缀另存」。",
-                                    )
-                                    .size(13.0)
-                                    .color(p.text_dim),
-                                );
-                            });
-                    }
-
                     // ---------- 其他（默认展开，不做折叠）----------
                     section_label(ui, "其他", p);
                     ui.add_enabled_ui(!running, |ui| {
@@ -2670,6 +2767,9 @@ impl App {
                             }
                             ui.add_space(4.0);
                         }
+                        if !s.wm_on {
+                            s.wm_only = false;
+                        }
                         ui.add_enabled_ui(s.wm_on, |ui| {
                             ui.add_space(2.0);
                             if let Some(v) = segmented(
@@ -2694,29 +2794,44 @@ impl App {
                                 ui.label(RichText::new("颜色").size(12.0).color(p.text_dim));
                                 ui.add_space(2.0);
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.spacing_mut().item_spacing.x = 10.0;
                                     for (name, c) in [
-                                        ("白", 0xFFFFFFu32),
-                                        ("黑", 0x000000),
-                                        ("灰", 0x808080),
-                                        ("红", 0xE53935),
-                                        ("蓝", 0x1E88E5),
-                                        ("黄", 0xFDD835),
+                                        ("白色", 0xFFFFFFu32),
+                                        ("黑色", 0x000000),
+                                        ("灰色", 0x808080),
+                                        ("红色", 0xE53935),
+                                        ("蓝色", 0x1E88E5),
+                                        ("黄色", 0xFDD835),
                                     ] {
                                         let r = ((c >> 16) & 0xFF) as u8;
                                         let g = ((c >> 8) & 0xFF) as u8;
                                         let b = (c & 0xFF) as u8;
                                         let on = s.wm_color == c;
-                                        let mut btn = egui::Button::new(
-                                            RichText::new(name).size(11.0),
-                                        )
-                                        .min_size(Vec2::new(34.0, 24.0))
-                                        .corner_radius(12)
-                                        .fill(Color32::from_rgb(r, g, b));
+                                        // 固定 26x26 的命中区：正圆、无文字、无 hover 变化
+                                        // （hover 改样式会让行高抖动）
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::splat(26.0),
+                                            Sense::click(),
+                                        );
+                                        let center = rect.center();
+                                        ui.painter().circle_filled(
+                                            center,
+                                            9.0,
+                                            Color32::from_rgb(r, g, b),
+                                        );
+                                        ui.painter().circle_stroke(
+                                            center,
+                                            9.0,
+                                            Stroke::new(1.0, p.stroke),
+                                        );
                                         if on {
-                                            btn = btn.stroke(Stroke::new(2.0, p.accent));
+                                            ui.painter().circle_stroke(
+                                                center,
+                                                12.0,
+                                                Stroke::new(2.0, p.accent),
+                                            );
                                         }
-                                        if ui.add(btn).clicked() {
+                                        if resp.on_hover_text(name).clicked() {
                                             s.wm_color = c;
                                         }
                                     }
@@ -2756,27 +2871,42 @@ impl App {
                             capsule_slider(ui, "不透明度", &mut s.wm_opacity, 5..=100, " %", p);
                             capsule_slider(ui, "旋转", &mut s.wm_angle, 0..=90, " °", p);
                             ui.add_space(4.0);
-                            ui.label(RichText::new("位置").size(12.0).color(p.text_dim));
-                            ui.add_space(2.0);
-                            for row in 0..3u32 {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    for col in 0..3u32 {
-                                        let idx = row * 3 + col;
-                                        let active = s.wm_pos == idx;
-                                        let mut b =
-                                            egui::Button::new(RichText::new("●").size(12.0))
-                                                .min_size(Vec2::splat(28.0))
-                                                .corner_radius(6);
-                                        if active {
-                                            b = b.fill(p.accent.gamma_multiply(0.25));
-                                        }
-                                        if ui.add(b).clicked() {
-                                            s.wm_pos = idx;
-                                        }
-                                    }
+                            const POS_NAMES: [&str; 9] = [
+                                "左上", "上", "右上", "左", "居中", "右", "左下", "下", "右下",
+                            ];
+                            hrow(ui, 30.0, |ui| {
+                                ui.label(RichText::new("位置").size(13.0).color(p.text_dim));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    egui::ComboBox::from_id_salt("wm-pos")
+                                        .selected_text(POS_NAMES[(s.wm_pos as usize).min(8)])
+                                        .width(150.0)
+                                        .show_ui(ui, |ui| {
+                                            for row in 0..3u32 {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                    for col in 0..3u32 {
+                                                        let idx = row * 3 + col;
+                                                        let active = s.wm_pos == idx;
+                                                        let mut b = egui::Button::new(
+                                                            RichText::new(POS_NAMES[idx as usize])
+                                                                .size(12.0),
+                                                        )
+                                                        .min_size(Vec2::new(48.0, 26.0))
+                                                        .corner_radius(6);
+                                                        if active {
+                                                            b = b.fill(
+                                                                p.accent.gamma_multiply(0.25),
+                                                            );
+                                                        }
+                                                        if ui.add(b).clicked() {
+                                                            s.wm_pos = idx;
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        });
                                 });
-                            }
+                            });
                             ui.add_space(4.0);
                             capsule_slider(ui, "边距", &mut s.wm_margin, 0..=20, " %", p);
                             switch(ui, "平铺", &mut s.wm_tile, p);
@@ -3231,14 +3361,16 @@ impl App {
                         format_badge(ui, &fmt, p);
                     }
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        chip_latin(
-                            ui,
-                            &format!("分割 {:.0}%", self.split * 100.0),
-                            p.text_dim,
-                            p.input_bg,
-                        );
-                    });
+                    if !self.settings.wm_only {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            chip_latin(
+                                ui,
+                                &format!("分割 {:.0}%", self.split * 100.0),
+                                p.text_dim,
+                                p.input_bg,
+                            );
+                        });
+                    }
                 });
 
                 ui.add_space(8.0);
@@ -3259,6 +3391,7 @@ impl App {
                             &mut self.split,
                             &mut self.zoom,
                             &mut self.pan,
+                            self.settings.wm_only,
                             p,
                         );
                     },
@@ -3344,7 +3477,9 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let hint = match note {
                             Some(n) => n,
-                            None if wide_enough => String::from("拖动中间分割线对比压缩前后"),
+                            None if wide_enough && !self.settings.wm_only => {
+                                String::from("拖动中间分割线对比压缩前后")
+                            }
                             None => String::new(),
                         };
                         ui.label(
