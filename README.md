@@ -42,7 +42,7 @@ Windows 上的批量图片压缩与加水印工具。**Rust + egui/eframe**，�
 | 安装包 | `SpryPic-Setup-1.0.0.exe` | Inno Setup 打包，装到 `Program Files\SpryPic`（也支持免管理员装到用户目录），带开始菜单和可选桌面快捷方式，可正常卸载升级 |
 | 绿色版 | `SpryPic.exe` | 单文件，拷到哪儿都能跑，配置写在 exe 旁边 |
 
-当前版本：**1.0.0**（正式版，不带 beta 后缀）。
+当前版本：**1.0.0**（正式版，不带 beta 后缀）。发布页：[Releases · v1.0.0](https://github.com/leesing/spry-pic/releases/tag/v1.0.0)（也有安装包与绿色版附件）。
 
 **SHA-256（1.0.0）**
 
