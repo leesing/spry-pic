@@ -280,6 +280,8 @@ struct App {
     suffix_auto: bool,
     /// 用户调节过图片水印的宽度占比（没调过时标签后面带「（原始大小）」）
     wm_img_touched: bool,
+    /// 批量处理时自动跟随进度切换选中项（用户手动点队列就关掉）
+    auto_follow: bool,
     /// 预览缩放（1.0 = 适应窗口）
     zoom: f32,
     /// 预览平移
@@ -414,6 +416,7 @@ impl App {
             tab_fade_at: None,
             suffix_auto: true,
             wm_img_touched: false,
+            auto_follow: false,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             epoch: 0,
@@ -708,6 +711,7 @@ impl App {
         self.phase = Phase::Running;
         self.progress = 0.0;
         self.started_at = Some(Instant::now());
+        self.auto_follow = true;
         self.toast = if settings.wm_only {
             format!("正在加水印 {} 张…", jobs.len())
         } else {
@@ -805,6 +809,9 @@ impl App {
                     Msg::Started(i) => {
                         if let Some(it) = self.items.get_mut(i) {
                             it.status = ItemStatus::Working;
+                        }
+                        if self.auto_follow && self.selected != i {
+                            self.selected = i;
                         }
                     }
                     Msg::Done(i, o) => {
@@ -944,11 +951,7 @@ impl App {
             return;
         }
         self.preview_for = Some(key);
-        if !same_item {
-            self.preview_tex = None;
-            self.out_tex = None;
-            self.preview_dims = None;
-        }
+        // 不清旧纹理：切到下一张（跟随进度）时等新图回来再替换，避免中间空一截
 
         let Some(item) = self.items.get(self.selected) else {
             return;
@@ -1292,6 +1295,9 @@ impl App {
         self.items.clear();
         self.selected = 0;
         self.preview_for = None;
+        self.preview_tex = None;
+        self.out_tex = None;
+        self.preview_dims = None;
         // 清空后回到初始状态：否则主按钮会停在「重新压缩/重新加水印」
         self.phase = Phase::Idle;
         self.progress = 0.0;
@@ -2096,6 +2102,7 @@ impl App {
 
                 if let Some(i) = clicked_row {
                     self.selected = i;
+                    self.auto_follow = false;
                 }
             });
     }

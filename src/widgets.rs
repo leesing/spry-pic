@@ -1616,35 +1616,115 @@ pub fn capsule_slider(
         return resp;
     }
 
-    if editing {
-        // 直接画在胶囊位置的输入框
+    // 编辑态：手绘在同一个小胶囊里（字体、大小、位置和平时完全一致，
+    // 不换成 TextEdit，避免行高变化把滚动条顶出来）
+    let mut editing_now = editing;
+    if editing_now {
         let mut buf = ui
             .memory(|m| m.data.get_temp::<String>(buf_id))
             .unwrap_or_else(|| value.to_string());
-        let er = ui.put(
-            pill,
-            egui::TextEdit::singleline(&mut buf)
-                .font(theme::font(12.5))
-                .horizontal_align(egui::Align::Center)
-                .clip_text(true)
-                .desired_width(pill.width()),
-        );
-        ui.memory_mut(|m| m.data.insert_temp(buf_id, buf.clone()));
-        if !er.has_focus() {
-            er.request_focus();
+        let mut replace = ui
+            .memory(|m| m.data.get_temp::<bool>(ui.id().with(("cs-sel", label))))
+            .unwrap_or(true);
+
+        let mut commit = false;
+        let mut cancel = false;
+        let events = ui.input(|i| i.events.clone());
+        for ev in events {
+            match ev {
+                egui::Event::Text(t) => {
+                    for ch in t.chars() {
+                        if ch.is_ascii_digit() {
+                            if replace {
+                                buf.clear();
+                                replace = false;
+                            }
+                            if buf.len() < 6 {
+                                buf.push(ch);
+                            }
+                        }
+                    }
+                }
+                egui::Event::Key { key, pressed: true, .. } => match key {
+                    egui::Key::Backspace => {
+                        if replace {
+                            buf.clear();
+                            replace = false;
+                        } else {
+                            buf.pop();
+                        }
+                    }
+                    egui::Key::Delete => {
+                        buf.clear();
+                        replace = false;
+                    }
+                    egui::Key::Enter => commit = true,
+                    egui::Key::Escape => cancel = true,
+                    _ => {}
+                },
+                _ => {}
+            }
         }
-        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if enter || er.lost_focus() {
+        // 点击胶囊外面 = 失焦，自动提交
+        let clicked_outside = ui.input(|i| i.pointer.any_click())
+            && ui
+                .input(|i| i.pointer.interact_pos())
+                .map_or(false, |pp| !pill.contains(pp));
+
+        if commit || clicked_outside {
             if let Ok(v) = buf.trim().parse::<u32>() {
                 *value = v.clamp(lo_i, hi_i);
             }
-            ui.memory_mut(|m| m.data.insert_temp(edit_id, false));
-            ui.memory_mut(|m| m.data.remove::<String>(buf_id));
+            editing_now = false;
+            ui.memory_mut(|m| {
+                m.data.insert_temp(edit_id, false);
+                m.data.remove_temp::<String>(buf_id);
+                m.data.remove_temp::<bool>(ui.id().with(("cs-sel", label)));
+            });
+            ui.ctx().request_repaint();
+        } else if cancel {
+            editing_now = false;
+            ui.memory_mut(|m| {
+                m.data.insert_temp(edit_id, false);
+                m.data.remove_temp::<String>(buf_id);
+                m.data.remove_temp::<bool>(ui.id().with(("cs-sel", label)));
+            });
             ui.ctx().request_repaint();
         } else {
-            ui.ctx().request_repaint();
+            ui.memory_mut(|m| {
+                m.data.insert_temp(buf_id, buf.clone());
+                m.data
+                    .insert_temp(ui.id().with(("cs-sel", label)), replace);
+            });
+            // 用和平时一样的字体/颜色画在胶囊里
+            let bg = ui.painter().layout_no_wrap(
+                if buf.is_empty() {
+                    String::from(" ")
+                } else {
+                    buf.clone()
+                },
+                theme::bold_font(12.0),
+                p.accent,
+            );
+            let tx = pill.center().x - bg.size().x * 0.5;
+            let ty = pill.center().y - bg.size().y * 0.5;
+            ui.painter()
+                .rect_filled(pill, 10.5, p.accent.gamma_multiply(0.22));
+            ui.painter()
+                .galley(Pos2::new(tx, ty), bg.clone(), p.accent);
+            // 闪烁光标
+            let blink = (ui.input(|i| i.time) * 2.0).fract() < 0.5;
+            if blink {
+                let cx = tx + bg.size().x + 1.5;
+                ui.painter().vline(
+                    cx,
+                    (pill.center().y - 6.0)..=(pill.center().y + 6.0),
+                    Stroke::new(1.2, p.accent),
+                );
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+            return resp;
         }
-        return resp;
     }
 
     // 点数值胶囊 → 手动输入
@@ -1653,6 +1733,8 @@ pub fn capsule_slider(
         ui.memory_mut(|m| {
             m.data.insert_temp(edit_id, true);
             m.data.insert_temp(buf_id, value.to_string());
+            m.data
+                .insert_temp(ui.id().with(("cs-sel", label)), true);
         });
         ui.ctx().request_repaint();
     }
