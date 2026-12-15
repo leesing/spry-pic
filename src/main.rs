@@ -298,6 +298,17 @@ impl App {
     fn new(ctx: &egui::Context) -> Self {
         let store = persist::load();
         let mut settings = store.settings.clone();
+        // 记住的水印图片如果已经不在了，启动就清掉并提示（否则压完才发现没水印）
+        let mut startup_toast: Option<String> = None;
+        let wm_path = settings.wm_image.trim().to_string();
+        if !wm_path.is_empty()
+            && image::image_dimensions(Path::new(&wm_path)).is_err()
+        {
+            settings.wm_image.clear();
+            startup_toast = Some(String::from(
+                "上次使用的水印图片找不到了，已清空，请在水印页重新选择",
+            ));
+        }
 
         let mut auto_start = false;
         let mut pending_args = Vec::new();
@@ -428,6 +439,9 @@ impl App {
             epoch: 0,
         };
         app.sync_theme(ctx);
+        if let Some(t) = startup_toast {
+            app.toast = t;
+        }
         // 第一帧之前把字体装好（sync_theme 只负责配色和字号，字体单独装）
         theme::install_fonts(ctx, &app.font);
         app.applied_font = Some(app.font.clone());
@@ -672,6 +686,12 @@ impl App {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
+        // 水印开着但没设内容：直接拦下，别跑出没水印的结果
+        if let Some(msg) = self.wm_problem() {
+            self.toast = msg;
+            self.right_tab = 1;
+            return;
+        }
         let settings = self.settings.clone();
 
         // 先探一次输出目录：系统的「受控文件夹访问」/杀软会拦未签名程序写用户目录，
@@ -791,6 +811,31 @@ impl App {
                 ));
             }
         }
+    }
+
+    /// 水印开着但内容无效时给出原因（用于红字提示 / 拦截开始 / 置灰按钮）
+    fn wm_problem(&self) -> Option<String> {
+        if !(self.settings.wm_on || self.settings.wm_only) {
+            return None;
+        }
+        if self.settings.wm_kind == 1 {
+            let p = self.settings.wm_image.trim();
+            if p.is_empty() {
+                return Some(String::from(
+                    "还没选择水印图片：请到「水印」页选择一张图片",
+                ));
+            }
+            if image::image_dimensions(Path::new(p)).is_err() {
+                return Some(String::from(
+                    "水印图片不存在或无法读取：请到「水印」页重新选择",
+                ));
+            }
+        } else if self.settings.wm_text.trim().is_empty() {
+            return Some(String::from(
+                "水印文字不能为空：请到「水印」页填写文字",
+            ));
+        }
+        None
     }
 
     fn has_output(&self) -> bool {
@@ -1130,6 +1175,7 @@ impl App {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
         let ctx = ui.ctx().clone();
+        let mut bad_click_msg: Option<String> = None;
 
         // 进度平滑：差得远时追得快，快到了慢慢收，数字和条都不会一格格跳
         let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.1);
@@ -1154,7 +1200,8 @@ impl App {
             0.0
         };
 
-        let can = checked > 0;
+        let wm_bad = self.wm_problem();
+        let can = checked > 0 && wm_bad.is_none();
         let running = self.phase == Phase::Running;
         let restart = !running && (self.phase == Phase::Done || has_out);
         let shown = self.shown_progress;
@@ -1271,6 +1318,11 @@ impl App {
                                 stop = true;
                             } else if can {
                                 start = true;
+                            } else if let Some(msg) = wm_bad.clone() {
+                                bad_click_msg = Some(msg);
+                            } else {
+                                bad_click_msg =
+                                    Some(String::from("队列里没有可处理的图片"));
                             }
                         }
                         if has_out
@@ -1291,6 +1343,13 @@ impl App {
         }
         if open_out {
             self.open_output_dir();
+        }
+        if let Some(msg) = bad_click_msg {
+            self.toast = msg;
+            // 空水印：顺手跳到水印页，红字就在眼前
+            if self.wm_problem().is_some() {
+                self.right_tab = 1;
+            }
         }
     }
 
@@ -3006,13 +3065,29 @@ impl App {
                             }
                             ui.add_space(4.0);
                             if s.wm_kind == 0 {
+                                let text_bad = s.wm_text.trim().is_empty();
                                 hrow(ui, 30.0, |ui| {
                                     ui.label(RichText::new("文字").size(13.0).color(p.text_dim));
-                                    ui.add(
+                                    let r = ui.add(
                                         line_edit(&mut s.wm_text, ui.available_width() - 52.0)
                                             .hint_text("SpryPic"),
                                     );
+                                    if text_bad {
+                                        ui.painter().rect_stroke(
+                                            r.rect.expand(1.0),
+                                            6.0,
+                                            Stroke::new(1.5, p.bad),
+                                            StrokeKind::Outside,
+                                        );
+                                    }
                                 });
+                                if text_bad {
+                                    ui.label(
+                                        RichText::new("水印文字不能为空（可用 {name} {date}）")
+                                            .size(11.5)
+                                            .color(p.bad),
+                                    );
+                                }
                                 capsule_slider(ui, "字号", &mut s.wm_size, 1..=20, " %", p);
                                 ui.add_space(4.0);
                                 ui.label(RichText::new("颜色").size(12.0).color(p.text_dim));
@@ -3062,11 +3137,23 @@ impl App {
                                 });
                             } else {
                                 // 一行：路径输入框（占满）+ 选择按钮
+                                let path_now = s.wm_image.trim().to_string();
+                                let path_bad = path_now.is_empty();
+                                let path_missing = !path_bad
+                                    && image::image_dimensions(Path::new(&path_now)).is_err();
                                 hrow(ui, 30.0, |ui| {
-                                    ui.add(
+                                    let r = ui.add(
                                         line_edit(&mut s.wm_image, ui.available_width() - 54.0)
                                             .hint_text("未选择水印图片"),
                                     );
+                                    if path_bad || path_missing {
+                                        ui.painter().rect_stroke(
+                                            r.rect.expand(1.0),
+                                            6.0,
+                                            Stroke::new(1.5, p.bad),
+                                            StrokeKind::Outside,
+                                        );
+                                    }
                                     if ghost_button(ui, "选择", 48.0, p).clicked() {
                                         if let Some(f) = rfd::FileDialog::new()
                                             .add_filter(
@@ -3076,11 +3163,24 @@ impl App {
                                             .pick_file()
                                         {
                                             s.wm_image = f.display().to_string();
-                                        s.wm_img_scale = 100;
-                                        self.wm_img_touched = false;
+                                            s.wm_img_scale = 100;
+                                            self.wm_img_touched = false;
                                         }
                                     }
                                 });
+                                if path_bad {
+                                    ui.label(
+                                        RichText::new("还没选择水印图片")
+                                            .size(11.5)
+                                            .color(p.bad),
+                                    );
+                                } else if path_missing {
+                                    ui.label(
+                                        RichText::new("水印图片不存在或无法读取，请重新选择")
+                                            .size(11.5)
+                                            .color(p.bad),
+                                    );
+                                }
                                 {
                                     let before = s.wm_img_scale;
                                     let label = if self.wm_img_touched || s.wm_img_scale != 100 {
@@ -3659,6 +3759,19 @@ impl App {
                     |ui| {
                         let running_now = self.phase == Phase::Running;
                         let waiting_first = running_now && self.done_count() == 0;
+                        let wm_on = self.settings.wm_on || self.settings.wm_only;
+                        let has_real_out = self
+                            .items
+                            .get(self.selected)
+                            .and_then(|i| i.out_path.as_ref())
+                            .is_some();
+                        let out_tag = if has_real_out {
+                            "压缩后"
+                        } else if wm_on {
+                            "水印预览"
+                        } else {
+                            "未处理"
+                        };
                         compare_view(
                             ui,
                             tex.as_ref(),
@@ -3670,6 +3783,7 @@ impl App {
                             self.settings.wm_only,
                             !running_now,
                             waiting_first,
+                            out_tag,
                             p,
                         );
                     },

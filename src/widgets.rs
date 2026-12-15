@@ -924,6 +924,8 @@ pub fn compare_view(
     interactive: bool,
     // 处理中（还没出第一张结果）：整体压暗 + 转圈
     busy: bool,
+    // 右侧角标文案（压缩后 / 水印预览 / 未处理）
+    out_tag: &str,
     p: Palette,
 ) -> Response {
     let avail = Vec2::new(
@@ -976,12 +978,7 @@ pub fn compare_view(
 
             // 角标：说明左右分别是什么
             corner_tag(ui.painter(), img_rect, false, "原图");
-            corner_tag(
-                ui.painter(),
-                img_rect,
-                true,
-                if out.is_some() { "压缩后" } else { "未处理" },
-            );
+            corner_tag(ui.painter(), img_rect, true, out_tag);
 
             // 分割线 + 手柄
             let c = Pos2::new(x, img_rect.center().y);
@@ -1571,6 +1568,11 @@ pub fn capsule_slider(
     let (lo_i, hi_i) = (*range.start(), *range.end());
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::click_and_drag());
+    // 命中区只算滑轨那一条带子（带上 8px 余量）：点标签/空白不跳值
+    let band = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() + 25.0),
+        Pos2::new(rect.right(), rect.top() + 44.0),
+    );
     let enabled = ui.is_enabled();
 
     let track = Rect::from_min_max(
@@ -1594,10 +1596,14 @@ pub fn capsule_slider(
     let buf_id = ui.id().with(("cs-buf", label));
     let editing = enabled && ui.memory(|m| m.data.get_temp::<bool>(edit_id).unwrap_or(false));
 
-    // 拖滑块（指针在胶囊上不算）
+    // 拖滑块：只有按在带子里（或在拖动中）才算；指针在胶囊上不算
     if enabled && !editing {
         if let Some(pos) = resp.interact_pointer_pos() {
-            if !pill.contains(pos) && (resp.is_pointer_button_down_on() || resp.dragged()) {
+            let in_band = band.contains(pos);
+            if !pill.contains(pos)
+                && resp.is_pointer_button_down_on()
+                && (in_band || resp.dragged())
+            {
                 let t = ((pos.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
                 *value = (lo + t * (hi - lo)).round().clamp(lo, hi) as u32;
             }
@@ -1785,7 +1791,12 @@ pub fn capsule_slider(
     if pill_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     } else if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        let on_band = ui
+            .input(|i| i.pointer.hover_pos())
+            .map_or(false, |hp| band.contains(hp));
+        if on_band || resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
     }
     resp
 }

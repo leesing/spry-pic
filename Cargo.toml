@@ -1,6 +1,6 @@
 [package]
 name = "sprypic"
-version = "0.9.14"
+version = "0.9.15"
 edition = "2021"
 description = "SpryPic（轻捷）— 本地批量图片压缩工具（egui + eframe）"
 license = "MIT"

@@ -17,7 +17,7 @@ pub fn apply(img: DynamicImage, s: &Settings, stem: &str) -> DynamicImage {
         return img;
     }
     let stamp = if s.wm_kind == 1 {
-        build_image_stamp(s, img.width())
+        build_image_stamp(s, img.width(), img.height())
     } else {
         build_text_stamp(s, stem, img.width(), img.height())
     };
@@ -103,17 +103,26 @@ fn build_text_stamp(s: &Settings, stem: &str, w: u32, h: u32) -> Option<Stamp> {
 }
 
 /// 图片水印：加载图片、按原图宽度比例缩放
-fn build_image_stamp(s: &Settings, img_w: u32) -> Option<Stamp> {
+fn build_image_stamp(s: &Settings, img_w: u32, img_h: u32) -> Option<Stamp> {
     let path = s.wm_image.trim();
     if path.is_empty() {
         return None;
     }
     let img = image::open(path).ok()?;
     // 宽度占比是「相对水印图片自身的宽度」：100% = 原始大小
-    let _ = img_w;
-    let target_w = ((img.width() as f32 * s.wm_img_scale as f32 / 100.0).round() as u32).max(8);
-    let h0 = img.height().max(1);
-    let target_h = ((target_w as f32) * (h0 as f32 / img.width().max(1) as f32)).round().max(8.0) as u32;
+    let scale = s.wm_img_scale as f32 / 100.0;
+    let mut tw = img.width() as f32 * scale;
+    let mut th = img.height() as f32 * scale;
+    // 超尺寸保护：水印比目标图还大时等比缩小到刚好装下，别一张水印盖满整张图
+    if img_w > 0 && img_h > 0 && tw > 0.0 && th > 0.0 {
+        let fit = (img_w as f32 / tw).min(img_h as f32 / th).min(1.0);
+        if fit < 1.0 {
+            tw *= fit;
+            th *= fit;
+        }
+    }
+    let target_w = tw.round().max(8.0) as u32;
+    let target_h = th.round().max(8.0) as u32;
     let resized = img.resize_exact(target_w, target_h, image::imageops::FilterType::Lanczos3);
     let rgba = resized.to_rgba8();
     let (w, h) = rgba.dimensions();
