@@ -617,6 +617,13 @@ impl App {
 
         let added = self.items.len() - before;
         if added > 0 {
+            // 之前跑完过一批、现在又重新加了图：状态回到初始
+            if before == 0 {
+                self.phase = Phase::Idle;
+                self.progress = 0.0;
+                self.shown_progress = 0.0;
+                self.started_at = None;
+            }
             self.toast = format!("已加入 {} 张图片，点「开始压缩」处理", added);
             if self.items.len() == added {
                 // 队列原本是空的：默认选中第一张，并且强制重算预览
@@ -882,15 +889,29 @@ impl App {
              st.wm_angle).hash(&mut h);
             h.finish()
         };
-        let key = (self.selected, self.has_output(), wm_rev);
+        // 压缩参数也进哈希：改了参数后，旧的输出文件不再代表当前设置
+        let settings_rev = {
+            use std::hash::{Hash, Hasher};
+            let st = &self.settings;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (st.mode as u8, st.target_kb, st.format as u8, st.quality).hash(&mut h);
+            (st.resize_on, st.resize_mode as u8, st.px_mode as u8, st.width, st.height,
+             st.percent, st.long_edge, st.no_upscale, st.sharpen).hash(&mut h);
+            wm_rev.hash(&mut h);
+            h.finish()
+        };
+        let key = (self.selected, self.has_output(), settings_rev);
         if self.preview_for == Some(key) {
             return;
         }
-        // 只是水印参数变了（同一张图、同一个输出状态）：不要清空旧纹理，
+        // 只是参数变了（同一张图、同一个输出状态）：不要清空旧纹理，
         // 新图回来之前继续显示旧的，否则拖滑块时预览会一直白屏
         let same_item = self
             .preview_for
             .map_or(false, |k| k.0 == key.0 && k.1 == key.1);
+        // 同一张图、参数变了：忽略磁盘上那份旧输出，按当前设置重新算
+        let settings_changed = same_item
+            && self.preview_for.map_or(false, |k| k.2 != key.2);
         // 正在拖滑块/按住鼠标时不重新解码，等松手再做（否则每次都排队解码）
         let dragging = self
             .preview_for
@@ -914,7 +935,11 @@ impl App {
         let Some(src) = item.path.clone() else {
             return;
         };
-        let out = item.out_path.clone();
+        let out = if settings_changed {
+            None
+        } else {
+            item.out_path.clone()
+        };
         self.preview_worker.push(PreviewJob {
             epoch: self.epoch,
             key,
@@ -1246,6 +1271,12 @@ impl App {
         self.items.clear();
         self.selected = 0;
         self.preview_for = None;
+        // 清空后回到初始状态：否则主按钮会停在「重新压缩/重新加水印」
+        self.phase = Phase::Idle;
+        self.progress = 0.0;
+        self.shown_progress = 0.0;
+        self.started_at = None;
+        self.pool = None;
         // 旧任务全部作废：不清掉的话后台还在解已经删掉的图
         self.epoch += 1;
         self.thumbs.clear();
@@ -2081,19 +2112,40 @@ impl App {
                             let top = ui.max_rect().top();
                             let x0 = ui.max_rect().left();
                             let x1 = ui.max_rect().right();
+                            let dark = {
+                                let c = p.panel;
+                                (c.r() as u32 + c.g() as u32 + c.b() as u32) < 3 * 110
+                            };
+                            // 浅色模式用更深的线 + 阴影；深色模式用更亮的线（阴影换浅色微光）
                             for i in 0..5u8 {
-                                let a = (5 - i) * 6;
+                                let a = (5 - i) * 7;
+                                let col = if dark {
+                                    Color32::from_white_alpha(a)
+                                } else {
+                                    Color32::from_black_alpha(a)
+                                };
                                 ui.painter().hline(
                                     x0..=x1,
                                     top - 1.0 - i as f32,
-                                    Stroke::new(1.0, Color32::from_black_alpha(a)),
+                                    Stroke::new(1.0, col),
                                 );
                             }
-                            ui.painter().hline(
-                                x0..=x1,
-                                top,
-                                Stroke::new(1.5, p.stroke.gamma_multiply(1.6)),
-                            );
+                            let line = if dark {
+                                Color32::from_rgba_unmultiplied(
+                                    p.stroke.r().saturating_add(40),
+                                    p.stroke.g().saturating_add(40),
+                                    p.stroke.b().saturating_add(40),
+                                    255,
+                                )
+                            } else {
+                                Color32::from_rgba_unmultiplied(
+                                    p.stroke.r().saturating_sub(40),
+                                    p.stroke.g().saturating_sub(40),
+                                    p.stroke.b().saturating_sub(40),
+                                    255,
+                                )
+                            };
+                            ui.painter().hline(x0..=x1, top, Stroke::new(2.0, line));
                         }
                         let dir_label = if s.out_dir.trim().is_empty() {
                             String::from("原文件夹")
@@ -2131,7 +2183,7 @@ impl App {
                             p.text,
                         );
                         // 26px 圆圈 + 粗箭头（收起 > / 展开 v）
-                        let arrow_c = Pos2::new(head_rect.right() - 16.0, cy);
+                        let arrow_c = Pos2::new(head_rect.right() - 16.0, cy + 2.0);
                         let arrow_col = if head.hovered() { p.text } else { p.text_dim };
                         ui.painter().circle_stroke(
                             arrow_c,
@@ -2876,7 +2928,20 @@ impl App {
                                 &[(0u32, "文字"), (1u32, "图片")],
                                 p,
                             ) {
+                                let switched = s.wm_kind != v;
                                 s.wm_kind = v;
+                                // 点到「图片」就直接弹选择框（已有图片时也允许重选）
+                                if v == 1 && (switched || s.wm_image.is_empty()) {
+                                    if let Some(f) = rfd::FileDialog::new()
+                                        .add_filter(
+                                            "图片",
+                                            &["png", "jpg", "jpeg", "webp", "bmp", "gif"],
+                                        )
+                                        .pick_file()
+                                    {
+                                        s.wm_image = f.display().to_string();
+                                    }
+                                }
                             }
                             ui.add_space(4.0);
                             if s.wm_kind == 0 {
@@ -2935,22 +3000,11 @@ impl App {
                                     }
                                 });
                             } else {
-                                ui.label(RichText::new("图片").size(12.0).color(p.text_dim));
-                                ui.add_space(2.0);
+                                // 一行：路径输入框（占满）+ 选择按钮
                                 hrow(ui, 30.0, |ui| {
-                                    let shown = if s.wm_image.is_empty() {
-                                        String::from("未选择")
-                                    } else {
-                                        Path::new(&s.wm_image)
-                                            .file_name()
-                                            .map(|x| x.to_string_lossy().to_string())
-                                            .unwrap_or_default()
-                                    };
                                     ui.add(
-                                        egui::Label::new(
-                                            RichText::new(shown).size(12.0).color(p.text_dim),
-                                        )
-                                        .truncate(),
+                                        line_edit(&mut s.wm_image, ui.available_width() - 54.0)
+                                            .hint_text("未选择水印图片"),
                                     );
                                     if ghost_button(ui, "选择", 48.0, p).clicked() {
                                         if let Some(f) = rfd::FileDialog::new()
