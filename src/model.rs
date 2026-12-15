@@ -397,7 +397,7 @@ impl Default for Settings {
             wm_gap: 60,
             wm_kind: 0,
             wm_image: String::new(),
-            wm_img_scale: 20,
+            wm_img_scale: 100,
             wm_color: 0xFFFFFF,
             wm_angle: 0,
             wm_only: false,

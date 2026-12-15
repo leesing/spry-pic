@@ -276,6 +276,10 @@ struct App {
     out_open: bool,
     /// 切换选项卡的时间，用来做淡入
     tab_fade_at: Option<Instant>,
+    /// 用户手动改过后缀（否则后缀跟随模式自动变）
+    suffix_auto: bool,
+    /// 用户调节过图片水印的宽度占比（没调过时标签后面带「（原始大小）」）
+    wm_img_touched: bool,
     /// 预览缩放（1.0 = 适应窗口）
     zoom: f32,
     /// 预览平移
@@ -408,6 +412,8 @@ impl App {
             right_tab: 0,
             out_open: false,
             tab_fade_at: None,
+            suffix_auto: true,
+            wm_img_touched: false,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             epoch: 0,
@@ -624,7 +630,14 @@ impl App {
                 self.shown_progress = 0.0;
                 self.started_at = None;
             }
-            self.toast = format!("已加入 {} 张图片，点「开始压缩」处理", added);
+            let start_name = if self.settings.wm_only {
+                "开始加水印"
+            } else if self.settings.wm_on {
+                "开始压缩+水印"
+            } else {
+                "开始压缩"
+            };
+            self.toast = format!("已加入 {} 张图片，点「{}」处理", added, start_name);
             if self.items.len() == added {
                 // 队列原本是空的：默认选中第一张，并且强制重算预览
                 // （空队列时 preview_for 可能已经记成 (0,false)，不重置就不会解码）
@@ -695,7 +708,6 @@ impl App {
         self.phase = Phase::Running;
         self.progress = 0.0;
         self.started_at = Some(Instant::now());
-        self.preview_for = None;
         self.toast = if settings.wm_only {
             format!("正在加水印 {} 张…", jobs.len())
         } else {
@@ -829,10 +841,6 @@ impl App {
             }
         }
 
-        if touched_selected {
-            self.preview_for = None;
-        }
-
         let (processed, total) = match self.pool.as_ref() {
             Some(p) => (p.processed, p.total),
             None => return,
@@ -858,6 +866,21 @@ impl App {
             let pct = 1.0 - out as f32 / src.max(1) as f32;
             self.toast = if failed > 0 {
                 format!("完成 {}，失败 {} · 用时 {:.1}s", self.done_count(), failed, self.last_elapsed.as_secs_f32())
+            } else if self.settings.wm_only {
+                format!(
+                    "完成 {} 张（仅加水印）· 用时 {:.1}s",
+                    self.done_count(),
+                    self.last_elapsed.as_secs_f32()
+                )
+            } else if self.settings.wm_on {
+                format!(
+                    "完成 {} 张（压缩 + 水印）· {} → {}（{}）· 用时 {:.1}s",
+                    self.done_count(),
+                    human_size(src),
+                    human_size(out),
+                    ratio_text(pct),
+                    self.last_elapsed.as_secs_f32()
+                )
             } else {
                 format!(
                     "完成 {} 张 · {} → {}（{}）· 用时 {:.1}s",
@@ -906,9 +929,7 @@ impl App {
         }
         // 只是参数变了（同一张图、同一个输出状态）：不要清空旧纹理，
         // 新图回来之前继续显示旧的，否则拖滑块时预览会一直白屏
-        let same_item = self
-            .preview_for
-            .map_or(false, |k| k.0 == key.0 && k.1 == key.1);
+        let same_item = self.preview_for.map_or(false, |k| k.0 == key.0);
         // 同一张图、参数变了：忽略磁盘上那份旧输出，按当前设置重新算
         let settings_changed = same_item
             && self.preview_for.map_or(false, |k| k.2 != key.2);
@@ -2368,17 +2389,31 @@ impl App {
                     // 后缀（模板里用到 {suffix} 才生效）
                     hrow(ui, 30.0, |ui| {
                         ui.label(RichText::new("后缀").size(13.0).color(p.text_dim));
-                        ui.add(line_edit(&mut s.suffix, 90.0).hint_text("_min"));
+                        if ui.add(line_edit(&mut s.suffix, 90.0).hint_text("_min")).changed() {
+                            self.suffix_auto = false;
+                        }
                     });
                     // 示例单独一行：名字太长时中间省略，扩展名始终保留
                     {
                         let sample = sample_name(&s, self.items.get(self.selected));
                         let shown = elide_name(&sample, 34);
-                        ui.label(
-                            RichText::new(format!("例：{shown}"))
-                                .size(12.0)
-                                .color(p.text_dim.gamma_multiply(0.8)),
-                        );
+                        let col = p.text_dim.gamma_multiply(0.8);
+                        let g1 = ui
+                            .painter()
+                            .layout_no_wrap(String::from("例："), theme::font(12.0), col);
+                        let g2 = ui
+                            .painter()
+                            .layout_no_wrap(shown, theme::font(12.0), col);
+                        let w = g1.size().x + g2.size().x;
+                        let h = g1.size().y.max(g2.size().y);
+                        let (r, _) =
+                            ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+                        // 「例：」下移 1px 对齐
+                        let w1 = g1.size().x;
+                        ui.painter()
+                            .galley(Pos2::new(r.left(), r.top() + 1.0), g1.clone(), col);
+                        ui.painter()
+                            .galley(Pos2::new(r.left() + w1, r.top()), g2, col);
                     }
                     hrow(ui, 30.0, |ui| {
                         ui.label(RichText::new("重名时").size(13.0).color(p.text_dim));
@@ -2920,6 +2955,19 @@ impl App {
                         if !s.wm_on {
                             s.wm_only = false;
                         }
+                        // 后缀跟随模式自动变（用户手动改过后就不动）
+                        if self.suffix_auto {
+                            let want = if s.wm_only {
+                                "_wm"
+                            } else if s.wm_on {
+                                "_sprypic"
+                            } else {
+                                "_min"
+                            };
+                            if s.suffix != want {
+                                s.suffix = String::from(want);
+                            }
+                        }
                         ui.add_enabled_ui(s.wm_on, |ui| {
                             ui.add_space(2.0);
                             if let Some(v) = segmented(
@@ -2940,6 +2988,8 @@ impl App {
                                         .pick_file()
                                     {
                                         s.wm_image = f.display().to_string();
+                                        s.wm_img_scale = 100;
+                                        self.wm_img_touched = false;
                                     }
                                 }
                             }
@@ -3015,10 +3065,23 @@ impl App {
                                             .pick_file()
                                         {
                                             s.wm_image = f.display().to_string();
+                                        s.wm_img_scale = 100;
+                                        self.wm_img_touched = false;
                                         }
                                     }
                                 });
-                                capsule_slider(ui, "宽度占比", &mut s.wm_img_scale, 5..=100, " %", p);
+                                {
+                                    let before = s.wm_img_scale;
+                                    let label = if self.wm_img_touched || s.wm_img_scale != 100 {
+                                        "宽度占比"
+                                    } else {
+                                        "宽度占比（原始大小）"
+                                    };
+                                    capsule_slider(ui, label, &mut s.wm_img_scale, 1..=300, " %", p);
+                                    if s.wm_img_scale != before {
+                                        self.wm_img_touched = true;
+                                    }
+                                }
                             }
                             capsule_slider(ui, "不透明度", &mut s.wm_opacity, 5..=100, " %", p);
                             capsule_slider(ui, "旋转", &mut s.wm_angle, 0..=90, " °", p);

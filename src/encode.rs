@@ -1069,6 +1069,8 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
     let same_format = source_format(src) == Some(fmt);
     if same_format
         && !resized
+        && !s.wm_on
+        && !s.wm_only
         && !matches!(s.mode, CompressMode::TargetSize)
         && enc.bytes.len() as u64 >= src_size(src)
     {

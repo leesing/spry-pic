@@ -1524,6 +1524,7 @@ pub fn capsule_slider(
     p: Palette,
 ) -> Response {
     let (lo, hi) = (*range.start() as f32, *range.end() as f32);
+    let (lo_i, hi_i) = (*range.start(), *range.end());
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::click_and_drag());
     let enabled = ui.is_enabled();
@@ -1533,10 +1534,26 @@ pub fn capsule_slider(
         Pos2::new(rect.right() - 8.0, rect.top() + 39.0),
     );
 
-    // 先处理交互再画：手柄这一帧就要跟手，不能慢一帧
-    if enabled {
+    // 数值胶囊：按最大值定宽，避免数值变化时左右抖动
+    let max_g = ui.painter().layout_no_wrap(
+        format!("{hi_i}{suffix}"),
+        theme::bold_font(12.0),
+        p.accent,
+    );
+    let pill = Rect::from_min_size(
+        Pos2::new(rect.right() - max_g.size().x - 18.0, rect.top()),
+        Vec2::new(max_g.size().x + 18.0, 21.0),
+    );
+
+    // 是否正在手动输入
+    let edit_id = ui.id().with(("cs-edit", label));
+    let buf_id = ui.id().with(("cs-buf", label));
+    let editing = enabled && ui.memory(|m| m.data.get_temp::<bool>(edit_id).unwrap_or(false));
+
+    // 拖滑块（指针在胶囊上不算）
+    if enabled && !editing {
         if let Some(pos) = resp.interact_pointer_pos() {
-            if resp.is_pointer_button_down_on() || resp.dragged() {
+            if !pill.contains(pos) && (resp.is_pointer_button_down_on() || resp.dragged()) {
                 let t = ((pos.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
                 *value = (lo + t * (hi - lo)).round().clamp(lo, hi) as u32;
             }
@@ -1554,19 +1571,17 @@ pub fn capsule_slider(
         p.text_dim,
     );
 
-    // 数值胶囊（右对齐）：数字用强调色，和左边灰标签拉开层级
+    // 数值胶囊（右对齐）
     let vg = ui.painter().layout_no_wrap(
         format!("{value}{suffix}"),
         theme::bold_font(12.0),
         p.accent,
     );
-    let pill = Rect::from_min_size(
-        Pos2::new(rect.right() - vg.size().x - 18.0, rect.top()),
-        Vec2::new(vg.size().x + 18.0, 21.0),
-    );
     ui.painter()
         .rect_filled(pill, 10.5, p.accent.gamma_multiply(0.14));
-    centered_text(ui, pill, &vg, p.accent);
+    if !editing {
+        centered_text(ui, pill, &vg, p.accent);
+    }
 
     // 轨道 + 填充 + 手柄
     let track_bg = if enabled {
@@ -1589,7 +1604,6 @@ pub fn capsule_slider(
         ui.painter()
             .circle_filled(Pos2::new(hx, hy), 11.0, p.accent.gamma_multiply(0.16));
     }
-    // 手柄是白心 + 强调色圈：压在填充段上也能看清边界
     ui.painter().circle_filled(
         Pos2::new(hx, hy),
         7.0,
@@ -1598,7 +1612,53 @@ pub fn capsule_slider(
     ui.painter()
         .circle_stroke(Pos2::new(hx, hy), 6.5, Stroke::new(2.0, if enabled { p.accent } else { p.stroke }));
 
-    if enabled && resp.hovered() {
+    if !enabled {
+        return resp;
+    }
+
+    if editing {
+        // 直接画在胶囊位置的输入框
+        let mut buf = ui
+            .memory(|m| m.data.get_temp::<String>(buf_id))
+            .unwrap_or_else(|| value.to_string());
+        let er = ui.put(
+            pill,
+            egui::TextEdit::singleline(&mut buf)
+                .font(theme::font(12.5))
+                .horizontal_align(egui::Align::Center)
+                .clip_text(true)
+                .desired_width(pill.width()),
+        );
+        ui.memory_mut(|m| m.data.insert_temp(buf_id, buf.clone()));
+        if !er.has_focus() {
+            er.request_focus();
+        }
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if enter || er.lost_focus() {
+            if let Ok(v) = buf.trim().parse::<u32>() {
+                *value = v.clamp(lo_i, hi_i);
+            }
+            ui.memory_mut(|m| m.data.insert_temp(edit_id, false));
+            ui.memory_mut(|m| m.data.remove::<String>(buf_id));
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx().request_repaint();
+        }
+        return resp;
+    }
+
+    // 点数值胶囊 → 手动输入
+    let pill_resp = ui.interact(pill, ui.id().with(("cs-pill", label)), Sense::click());
+    if pill_resp.clicked() {
+        ui.memory_mut(|m| {
+            m.data.insert_temp(edit_id, true);
+            m.data.insert_temp(buf_id, value.to_string());
+        });
+        ui.ctx().request_repaint();
+    }
+    if pill_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+    } else if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     resp

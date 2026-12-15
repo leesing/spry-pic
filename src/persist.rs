@@ -544,7 +544,7 @@ fn apply_env(s: &mut Settings, k: &str, v: &str) {
         "wm_image" => s.wm_image = v.to_string(),
         "wm_img_scale" => {
             if let Ok(n) = v.parse::<u32>() {
-                s.wm_img_scale = n.clamp(5, 100);
+                s.wm_img_scale = n.clamp(1, 300);
             }
         }
         "wm_color" => {

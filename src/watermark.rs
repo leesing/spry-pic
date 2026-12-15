@@ -109,7 +109,9 @@ fn build_image_stamp(s: &Settings, img_w: u32) -> Option<Stamp> {
         return None;
     }
     let img = image::open(path).ok()?;
-    let target_w = ((img_w as f32 * s.wm_img_scale as f32 / 100.0).round() as u32).max(8);
+    // 宽度占比是「相对水印图片自身的宽度」：100% = 原始大小
+    let _ = img_w;
+    let target_w = ((img.width() as f32 * s.wm_img_scale as f32 / 100.0).round() as u32).max(8);
     let h0 = img.height().max(1);
     let target_h = ((target_w as f32) * (h0 as f32 / img.width().max(1) as f32)).round().max(8.0) as u32;
     let resized = img.resize_exact(target_w, target_h, image::imageops::FilterType::Lanczos3);
