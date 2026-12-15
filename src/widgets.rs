@@ -719,8 +719,14 @@ pub fn logo(ui: &egui::Ui, rect: Rect) {
         let (w, h) = (img.width(), img.height());
         let color =
             egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img);
-        ui.ctx()
-            .load_texture("app-logo", color, egui::TextureOptions::LINEAR)
+        // 带 mipmap 的线性采样：26px 的标题栏图标从 256px 缩下来才不锯齿
+        let opts = egui::TextureOptions {
+            magnification: egui::TextureFilter::Linear,
+            minification: egui::TextureFilter::Linear,
+            wrap_mode: egui::TextureWrapMode::ClampToEdge,
+            mipmap_mode: Some(egui::TextureFilter::Linear),
+        };
+        ui.ctx().load_texture("app-logo", color, opts)
     });
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
@@ -914,6 +920,10 @@ pub fn compare_view(
     pan: &mut Vec2,
     // 只加水印模式：显示单张（右侧贴图），不出对比线、角标
     single: bool,
+    // 处理中：禁掉缩放 / 拖动
+    interactive: bool,
+    // 处理中（还没出第一张结果）：整体压暗 + 转圈
+    busy: bool,
     p: Palette,
 ) -> Response {
     let avail = Vec2::new(
@@ -1010,7 +1020,7 @@ pub fn compare_view(
 
             // ---- 缩放 / 平移 ----
             let zoomed = *zoom > 1.001;
-            if resp.hovered() {
+            if interactive && resp.hovered() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                 if scroll.abs() > 0.01 {
                     let old = *zoom;
@@ -1026,7 +1036,7 @@ pub fn compare_view(
                     }
                 }
             }
-            if resp.double_clicked() {
+            if interactive && resp.double_clicked() {
                 *zoom = 1.0;
                 *pan = Vec2::ZERO;
             }
@@ -1040,7 +1050,7 @@ pub fn compare_view(
                 pan.y = pan.y.clamp(-limit.y, limit.y);
             }
 
-            if resp.dragged() {
+            if interactive && resp.dragged() {
                 if zoomed {
                     *pan += resp.drag_delta();
                 } else if !single {
@@ -1049,7 +1059,7 @@ pub fn compare_view(
                     }
                 }
             }
-            if resp.hovered() || resp.dragged() {
+            if interactive && (resp.hovered() || resp.dragged()) {
                 if zoomed {
                     ui.ctx().set_cursor_icon(CursorIcon::Grab);
                 } else if !single {
@@ -1058,7 +1068,9 @@ pub fn compare_view(
             }
 
             // ---- 底部操作提示（居中）----
-            let tip = if *zoom > 1.001 {
+            let tip = if busy {
+                String::from("处理中…")
+            } else if *zoom > 1.001 {
                 format!("滚轮缩放 · 拖动平移 · {:.1}×  ·  双击复位", *zoom)
             } else if single {
                 String::from("滚轮缩放查看细节")
@@ -1088,6 +1100,10 @@ pub fn compare_view(
             );
         }
         _ => {
+            // 处理中（还没出第一张预览）不显示「拖进来」空提示，只留遮罩和转圈
+            if busy {
+                return resp;
+            }
             // 空状态：提示框宽度跟着面板走，文字按实际行高排（窄窗口下不再重叠）
             let box_w = (rect.width() - 32.0).clamp(180.0, 380.0);
             let box_h = (rect.height() - 24.0).clamp(96.0, 150.0);
@@ -1127,6 +1143,34 @@ pub fn compare_view(
                 p.text_dim.gamma_multiply(0.8),
             );
         }
+    }
+
+    if busy {
+        // 处理还没出第一张结果：半透明遮罩 + 转圈
+        ui.painter()
+            .rect_filled(rect, RADIUS, Color32::from_black_alpha(80));
+        let t = ui.input(|i| i.time) as f32;
+        let c = rect.center();
+        let r = 22.0;
+        let rot = t * 4.0;
+        let pts: Vec<Pos2> = (0..=28)
+            .map(|i| {
+                let a = rot + (i as f32 / 28.0) * std::f32::consts::TAU * 0.78;
+                Pos2::new(c.x + r * a.cos(), c.y - 8.0 + r * a.sin())
+            })
+            .collect();
+        ui.painter().add(egui::Shape::line(pts, Stroke::new(3.0, Color32::WHITE)));
+        let g = ui.painter().layout_no_wrap(
+            String::from("处理中…"),
+            theme::font(12.5),
+            Color32::WHITE,
+        );
+        ui.painter().galley(
+            Pos2::new(c.x - g.size().x * 0.5, c.y + 24.0),
+            g,
+            Color32::WHITE,
+        );
+        ui.ctx().request_repaint();
     }
 
     // 预览区边框

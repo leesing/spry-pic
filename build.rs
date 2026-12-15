@@ -67,7 +67,7 @@ fn main() {
          VALUE \"FileVersion\", \"{ver}\"\n\
          VALUE \"ProductVersion\", \"{ver}\"\n\
          VALUE \"ProductName\", \"SpryPic\"\n\
-         VALUE \"FileDescription\", \"SpryPic batch image compressor\"\n\
+         VALUE \"FileDescription\", \"SpryPic 轻捷\"\n\
          END\n\
          END\n\
          BLOCK \"VarFileInfo\"\n\

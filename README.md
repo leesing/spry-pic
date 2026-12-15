@@ -1,14 +1,15 @@
 # SpryPic · 轻捷
 
-> 本地批量图片压缩工具 · 轻快不臃肿
+> 本地批量图片压缩与加水印工具 · 轻快不臃肿
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-3b82f6.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-lightgrey.svg)](#下载安装)
 [![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org/)
 [![No telemetry](https://img.shields.io/badge/%E4%B8%8D%E8%81%94%E7%BD%91-%E4%B8%8D%E4%B8%8A%E4%BC%A0-22c55e.svg)](#隐私)
 
-Windows 上的批量图片压缩工具。**Rust + egui/eframe**，纯原生 GPU 渲染，没有 Electron / WebView2；
-不联网、不上传，一个 exe 跑起来就能用。压缩走真实编码器，界面上显示的体积、耗时都是实际结果。
+Windows 上的批量图片压缩与加水印工具。**Rust + egui/eframe**，纯原生 GPU 渲染，没有 Electron / WebView2；
+不联网、不上传，一个 exe 跑起来就能用。压缩走真实编码器，界面上显示的体积、耗时都是实际结果；
+水印支持文字与图片、九宫格定位、透明度、旋转和平铺，也能只加水印不压缩。
 
 | 浅色 | 深色 |
 |---|---|
@@ -60,6 +61,15 @@ SpryPic.exe --out D:/导出 --auto ...        # 指定输出目录
 ```
 
 ## 更新日志
+
+### 0.9.14
+
+- 进程描述改为「SpryPic 轻捷」；标题栏标语、关于页、README、安装包标语都加入水印相关说明
+- 切「图片」水印：先让胶囊滑过去（~0.18s），再弹选择框
+- 处理中：预览区只显示加载圈 + 半透明遮罩，不可缩放/拖动；进度越过后显示上一张已完成的结果
+- 「恢复初始设置」改为主色按钮 + 确认弹窗
+- Logo 改用 mipmap 纹理，缩小到标题栏尺寸时边缘更平滑
+- 输出摘要对「与原图同目录」默认值识别为原文件夹
 
 ### 0.9.13
 

@@ -19,7 +19,7 @@
 #endif
 #define AppName "SpryPic"
 #define AppExe "SpryPic.exe"
-#define AppSlogan "本地批量压图，轻快不上传"
+#define AppSlogan "本地批量压图，加水印，轻快不上传"
 
 [Setup]
 AppId={{70897224-F3C0-40E2-BC76-958EDC4B18C4}

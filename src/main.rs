@@ -282,6 +282,10 @@ struct App {
     wm_img_touched: bool,
     /// 批量处理时自动跟随进度切换选中项（用户手动点队列就关掉）
     auto_follow: bool,
+    /// 切到「图片」水印后延迟一点再弹选择框（先让胶囊滑过去）
+    wm_pick_at: Option<Instant>,
+    /// 「恢复初始设置」确认弹窗
+    reset_dialog_open: bool,
     /// 预览缩放（1.0 = 适应窗口）
     zoom: f32,
     /// 预览平移
@@ -417,6 +421,8 @@ impl App {
             suffix_auto: true,
             wm_img_touched: false,
             auto_follow: false,
+            wm_pick_at: None,
+            reset_dialog_open: false,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             epoch: 0,
@@ -810,9 +816,6 @@ impl App {
                         if let Some(it) = self.items.get_mut(i) {
                             it.status = ItemStatus::Working;
                         }
-                        if self.auto_follow && self.selected != i {
-                            self.selected = i;
-                        }
                     }
                     Msg::Done(i, o) => {
                         if let Some(it) = self.items.get_mut(i) {
@@ -831,6 +834,10 @@ impl App {
                         }
                         if i == self.selected {
                             touched_selected = true;
+                        }
+                        // 跟随进度：处理完一张就切到它（预览是「刚完成的那张」）
+                        if self.auto_follow {
+                            self.selected = i;
                         }
                         pool.processed += 1;
                     }
@@ -1544,7 +1551,7 @@ impl App {
                         ui.add_space(14.0);
                         ui.label(
                             RichText::new(
-                                "本地批量图片压缩：JPEG / PNG / WebP 真实重编码，参数与结果都落盘。",
+                                "本地批量图片压缩与加水印：JPEG / PNG / WebP 真实重编码，文字/图片水印、只加水印都支持，参数与结果都落盘。",
                             )
                             .size(13.0)
                             .color(p.text_dim),
@@ -2175,7 +2182,9 @@ impl App {
                             };
                             ui.painter().hline(x0..=x1, top, Stroke::new(2.0, line));
                         }
-                        let dir_label = if s.out_dir.trim().is_empty() {
+                        let same_dir = s.out_dir.trim().is_empty()
+                            || s.out_dir.trim() == "与原图同目录";
+                        let dir_label = if same_dir {
                             String::from("原文件夹")
                         } else {
                             Path::new(s.out_dir.trim())
@@ -2184,9 +2193,9 @@ impl App {
                                 .unwrap_or_else(|| s.out_dir.clone())
                         };
                         let default_tpl = s.name_template.trim() == "{name}{suffix}";
-                        let sum = if s.out_dir.trim().is_empty() && default_tpl {
+                        let sum = if same_dir && default_tpl {
                             String::from("默认在原文件夹，以「原文件名+后缀」保存")
-                        } else if s.out_dir.trim().is_empty() {
+                        } else if same_dir {
                             format!("原文件夹 · {}", s.name_template.trim())
                         } else if default_tpl {
                             format!("{} · 原文件名+后缀", dir_label)
@@ -2286,7 +2295,8 @@ impl App {
                                     // 保存位置 / 重命名 / 重名策略
                     // ---------- 保存位置 ----------
                     section_label(ui, "保存位置", p);
-                    let same = s.out_dir.trim().is_empty();
+                    let same = s.out_dir.trim().is_empty()
+                        || s.out_dir.trim() == "与原图同目录";
                     if let Some(v) = segmented(
                         ui,
                         same,
@@ -2985,19 +2995,13 @@ impl App {
                             ) {
                                 let switched = s.wm_kind != v;
                                 s.wm_kind = v;
-                                // 点到「图片」就直接弹选择框（已有图片时也允许重选）
+                                // 点到「图片」：这一帧先让胶囊切过去，下一帧再弹选择框
                                 if v == 1 && (switched || s.wm_image.is_empty()) {
-                                    if let Some(f) = rfd::FileDialog::new()
-                                        .add_filter(
-                                            "图片",
-                                            &["png", "jpg", "jpeg", "webp", "bmp", "gif"],
-                                        )
-                                        .pick_file()
-                                    {
-                                        s.wm_image = f.display().to_string();
-                                        s.wm_img_scale = 100;
-                                        self.wm_img_touched = false;
-                                    }
+                                    // 等胶囊滑动画（0.14s）走完再弹框
+                                    self.wm_pick_at =
+                                        Some(Instant::now() + Duration::from_millis(180));
+                                } else if v == 0 {
+                                    self.wm_pick_at = None;
                                 }
                             }
                             ui.add_space(4.0);
@@ -3399,24 +3403,8 @@ impl App {
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let label = if self.reset_armed {
-                "确认恢复"
-            } else {
-                "恢复初始设置"
-            };
-            let clicked = if self.reset_armed {
-                primary_button(ui, label, 118.0, p, true).clicked()
-            } else {
-                ghost_button(ui, label, 118.0, p).clicked()
-            };
-            if clicked {
-                if self.reset_armed {
-                    self.reset_everything();
-                    self.reset_armed = false;
-                    *close = true;
-                } else {
-                    self.reset_armed = true;
-                }
+            if primary_button(ui, "恢复初始设置", 118.0, p, true).clicked() {
+                self.reset_dialog_open = true;
             }
             ui.label(
                 RichText::new("参数与外观回到出厂，自定义预设保留")
@@ -3439,6 +3427,69 @@ impl App {
     }
 
     /// 命名新预设的小窗
+    /// 「恢复初始设置」确认弹窗
+    fn reset_dialog(&mut self, ctx: &egui::Context) {
+        if !self.reset_dialog_open {
+            return;
+        }
+        let p = self.palette();
+        let mut close = false;
+        let mut confirm = false;
+        let (w, h) = (392.0, 196.0);
+        let full = Rect::from_center_size(ctx.content_rect().center(), Vec2::new(w, h));
+        egui::Area::new(egui::Id::unique("reset-dialog"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(full.min)
+            .show(ctx, |ui| {
+                ui.painter().add(
+                    egui::epaint::Shadow {
+                        offset: [0, 8],
+                        blur: 24,
+                        spread: 0,
+                        color: Color32::from_black_alpha(40),
+                    }
+                    .as_shape(full, 12.0),
+                );
+                ui.painter().rect_filled(full, 12.0, p.panel);
+                ui.painter().rect_stroke(
+                    full,
+                    12.0,
+                    Stroke::new(1.0, p.stroke),
+                    StrokeKind::Inside,
+                );
+                let head = Rect::from_min_size(full.min, Vec2::new(w, 44.0));
+                dialog_header(ui, head, "恢复初始设置", p, &mut close);
+                let body = Rect::from_min_max(Pos2::new(full.left(), head.bottom()), full.max);
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(body.shrink2(Vec2::new(20.0, 16.0))),
+                    |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("参数与外观会回到出厂状态，自定义预设保留。确定要恢复吗？")
+                                .size(13.0)
+                                .color(p.text_dim),
+                        );
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if primary_button(ui, "恢复", 92.0, p, true).clicked() {
+                                confirm = true;
+                            }
+                            if ghost_button(ui, "取消", 72.0, p).clicked() {
+                                close = true;
+                            }
+                        });
+                    },
+                );
+            });
+        if confirm {
+            self.reset_everything();
+            close = true;
+        }
+        if close {
+            self.reset_dialog_open = false;
+        }
+    }
+
     fn preset_dialog(&mut self, ctx: &egui::Context) {
         let p = self.palette();
         let Some(mut buf) = self.save_dialog.take() else {
@@ -3606,6 +3657,8 @@ impl App {
                     Vec2::new(ui.available_width(), avail_h),
                     Layout::top_down(Align::Min),
                     |ui| {
+                        let running_now = self.phase == Phase::Running;
+                        let waiting_first = running_now && self.done_count() == 0;
                         compare_view(
                             ui,
                             tex.as_ref(),
@@ -3615,6 +3668,8 @@ impl App {
                             &mut self.zoom,
                             &mut self.pan,
                             self.settings.wm_only,
+                            !running_now,
+                            waiting_first,
                             p,
                         );
                     },
@@ -3747,6 +3802,25 @@ impl eframe::App for App {
             self.add_files(&ctx, paths);
         }
 
+        // 水印切到「图片」后，等胶囊滑过去再弹选择框
+        if let Some(at) = self.wm_pick_at {
+            if Instant::now() >= at {
+                self.wm_pick_at = None;
+                if let Some(f) = rfd::FileDialog::new()
+                    .add_filter("图片", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
+                    .pick_file()
+                {
+                    self.settings.wm_image = f.display().to_string();
+                    self.settings.wm_img_scale = 100;
+                    self.wm_img_touched = false;
+                    self.dirty_at = Some(Instant::now());
+                }
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(at - Instant::now());
+            }
+        }
+
         if self.auto_start && self.phase == Phase::Idle && self.checked_count() > 0 {
             self.auto_start = false;
             self.start(&ctx);
@@ -3773,6 +3847,7 @@ impl eframe::App for App {
         self.settings_panel(ui);
         self.preview_panel(ui);
         self.preset_dialog(&ctx);
+        self.reset_dialog(&ctx);
         self.settings_page(&ctx);
         self.about_window(&ctx);
         self.toast_overlay(&ctx);
@@ -4103,7 +4178,7 @@ fn dialog_header(ui: &egui::Ui, rect: Rect, title: &str, p: Palette, close: &mut
 /// 文字用产品标语（本地批量压缩 · 不联网）——标语和承诺是同一句，不用写两遍。
 fn privacy_lamp(ui: &egui::Ui, right: f32, cy: f32, p: Palette) -> Rect {
     let g = ui.painter().layout_no_wrap(
-        String::from("本地批量压缩 · 不联网"),
+        String::from("本地批量压图与加水印 · 不联网"),
         theme::font(12.0),
         p.text_dim,
     );
