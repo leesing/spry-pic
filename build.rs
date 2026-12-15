@@ -76,7 +76,13 @@ fn main() {
          END\n\
          END\n"
     );
-    if std::fs::write(&rc_src, rc_body).is_err() {
+    // rc.exe 对 "#pragma code_page" 的支持不稳，改用 UTF-16LE + BOM 的脚本，
+    // 这样中文 FileDescription 一定不会按系统 ANSI 代码页被误解码
+    let mut bytes: Vec<u8> = vec![0xFF, 0xFE];
+    for u in rc_body.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    if std::fs::write(&rc_src, bytes).is_err() {
         return;
     }
 
