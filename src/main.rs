@@ -284,6 +284,10 @@ struct App {
     auto_follow: bool,
     /// 切到「图片」水印后延迟一点再弹选择框（先让胶囊滑过去）
     wm_pick_at: Option<Instant>,
+    /// 保存位置切到「指定文件夹」后延迟一点再弹文件夹选择框
+    out_pick_at: Option<Instant>,
+    /// 输出区展开时的内容高度（上次量出来的，用于动画/占位，避免滚动条）
+    out_h: f32,
     /// 「恢复初始设置」确认弹窗
     reset_dialog_open: bool,
     /// 预览缩放（1.0 = 适应窗口）
@@ -433,6 +437,8 @@ impl App {
             wm_img_touched: false,
             auto_follow: false,
             wm_pick_at: None,
+            out_pick_at: None,
+            out_h: 420.0,
             reset_dialog_open: false,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
@@ -2340,35 +2346,48 @@ impl App {
                         );
                         if out_anim > 0.001 {
                             ui.add_space(2.0);
-                            egui::ScrollArea::vertical()
-                                .id_salt("out-scroll")
-                                .max_height((340.0 * out_anim).max(1.0))
-                                .auto_shrink([false, true])
-                                .scroll_bar_visibility(if out_anim > 0.999 {
-                                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
-                                } else {
-                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden
-                                })
-                                .show(ui, |ui| {
-                                    ui.set_max_width((ui.available_width() - 12.0).max(120.0));
+                            // 不滚动：按内容实际高度展开（高度取上一次量出来的值），
+                            // 动画期间只做裁剪揭示。这样展开后永远不会多出一根几乎滑不动的滚动条。
+                            let full_h = if self.out_h > 10.0 { self.out_h } else { 420.0 };
+                            let reveal = (full_h * out_anim).max(1.0);
+                            let avail_w = (ui.available_width() - 12.0).max(120.0);
+                            let top = ui.cursor().min;
+                            let saved_clip = ui.clip_rect();
+                            ui.set_clip_rect(egui::Rect::from_min_size(
+                                top,
+                                Vec2::new(ui.available_width(), reveal),
+                            ));
+                            let inner = ui.scope_builder(
+                                egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                                    top,
+                                    Vec2::new(avail_w, full_h.max(reveal)),
+                                )),
+                                |ui| {
+                                    ui.set_width(avail_w);
+                                    ui.set_max_width(avail_w);
                                     // 保存位置 / 重命名 / 重名策略
                     // ---------- 保存位置 ----------
                     section_label(ui, "保存位置", p);
                     let same = s.out_dir.trim().is_empty()
                         || s.out_dir.trim() == "与原图同目录";
+                    // 等待选择文件夹期间，先让胶囊停在「指定文件夹」上
+                    let showing_same = same && self.out_pick_at.is_none();
                     if let Some(v) = segmented(
                         ui,
-                        same,
+                        showing_same,
                         &[(true, "原文件夹"), (false, "指定文件夹")],
                         p,
                     ) {
                         if v {
                             s.out_dir.clear();
-                        } else if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            s.out_dir = dir.display().to_string();
+                            self.out_pick_at = None;
+                        } else if same {
+                            // 先让胶囊滑过去，等动画走完再弹文件夹选择框
+                            self.out_pick_at =
+                                Some(Instant::now() + Duration::from_millis(180));
                         }
                     }
-                    if !s.out_dir.trim().is_empty() {
+                    if !same {
                         ui.add_space(4.0);
                         hrow(ui, 30.0, |ui| {
                             ui.add(line_edit(&mut s.out_dir, ui.available_width() - 54.0));
@@ -2528,8 +2547,17 @@ impl App {
                                 );
                             });
                     }
-
-                                });
+                                },
+                            );
+                            let content_h = inner.response.rect.height();
+                            ui.set_clip_rect(saved_clip);
+                            ui.advance_cursor_after_rect(egui::Rect::from_min_size(
+                                top,
+                                Vec2::new(ui.available_width(), reveal),
+                            ));
+                            if out_anim > 0.999 {
+                                self.out_h = content_h;
+                            }
                         }
                         ui.add_space(6.0);
                     });
@@ -3927,6 +3955,20 @@ impl eframe::App for App {
                     self.settings.wm_image = f.display().to_string();
                     self.settings.wm_img_scale = 100;
                     self.wm_img_touched = false;
+                    self.dirty_at = Some(Instant::now());
+                }
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(at - Instant::now());
+            }
+        }
+
+        // 保存位置切「指定文件夹」后，等胶囊滑过去再弹文件夹选择框
+        if let Some(at) = self.out_pick_at {
+            if Instant::now() >= at {
+                self.out_pick_at = None;
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.settings.out_dir = dir.display().to_string();
                     self.dirty_at = Some(Instant::now());
                 }
                 ctx.request_repaint();
