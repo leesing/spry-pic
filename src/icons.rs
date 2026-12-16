@@ -64,6 +64,12 @@ pub enum Icon {
     Collapse,
     /// 排序 + 筛选（左：向下箭头；右：几条横线）
     SortFilter,
+    /// 三条滑杆（压缩）
+    Sliders,
+    /// 尺寸调整（方框 + 对角箭头）
+    Resize,
+    /// 水滴（水印）
+    Droplet,
 }
 
 impl Icon {
@@ -338,6 +344,43 @@ impl Icon {
                         st,
                     ));
                 }
+            }
+            Self::Sliders => {
+                for (y, kx) in [(3.8f32, 5.6f32), (8.0, 10.6), (12.2, 4.6)] {
+                    painter.add(Shape::line_segment([at(2.4, y), at(13.6, y)], st));
+                    painter.circle_filled(at(kx, y), 1.45 * g, color);
+                }
+            }
+            Self::Resize => {
+                // 对角箭头 + 四个角括号
+                painter.add(Shape::line(
+                    vec![at(3.0, 6.0), at(3.0, 3.0), at(6.0, 3.0)],
+                    st,
+                ));
+                painter.add(Shape::line(
+                    vec![at(10.0, 13.0), at(13.0, 13.0), at(13.0, 10.0)],
+                    st,
+                ));
+                painter.add(Shape::line_segment([at(5.2, 10.8), at(10.8, 5.2)], st));
+                painter.add(Shape::line(
+                    vec![at(7.4, 5.2), at(10.8, 5.2), at(10.8, 8.6)],
+                    st,
+                ));
+                painter.add(Shape::line(
+                    vec![at(8.6, 10.8), at(5.2, 10.8), at(5.2, 7.4)],
+                    st,
+                ));
+            }
+            Self::Droplet => {
+                painter.circle_stroke(at(8.0, 10.0), 3.5 * g, st);
+                painter.add(Shape::line(
+                    vec![at(8.0, 2.4), at(4.9, 8.2)],
+                    st,
+                ));
+                painter.add(Shape::line(
+                    vec![at(8.0, 2.4), at(11.1, 8.2)],
+                    st,
+                ));
             }
             Self::SortFilter => {
                 // 左：向下箭头；右：三条由长到短的横线

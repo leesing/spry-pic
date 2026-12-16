@@ -226,12 +226,17 @@ fn face_tweak() -> egui::FontTweak {
 ///
 /// DirectWrite 栅格化路径（`dwrite_raster.rs`）绕过了 epaint 的 `FontTweak`，
 /// 所以那份路径也得知道这个值 —— 两边共用同一个常量，改一处两处都跟着变。
-pub const CJK_SCALE: f32 = 0.85;
-
-/// 汉字字面的基线偏移因子（负值 = 上移）。
 ///
+/// 中英混排时汉字「偏高」有两个来源：字面本身比拉丁高，以及回退字体与主字体的
+/// 度量不一致。0.88 把汉字墨迹高度收到和拉丁基本一致，基线由 `cjk_tweak()` 的
+/// `y_offset_factor` 与 `DW_CJK_Y_DEFAULT` 对齐（FontTweak 的思路）。
+pub const CJK_SCALE: f32 = 0.88;
+
+/// 汉字字面的基线偏移因子（负值 = 上移，正值 = 下移）。
+///
+/// 配合 [`CJK_SCALE`] 让汉字墨迹底边和拉丁基线坐齐、顶边不明显冒头。
 /// 同 [`CJK_SCALE`]：DirectWrite 路径要自己应用。
-pub const CJK_Y_OFFSET_FACTOR: f32 = -0.11;
+pub const CJK_Y_OFFSET_FACTOR: f32 = -0.07;
 
 /// 汉字字面的微调。
 ///
@@ -247,9 +252,8 @@ pub const CJK_Y_OFFSET_FACTOR: f32 = -0.11;
 /// 这种数字夹汉字，就会一边大一边小、底边还错开——正是"大小不一致、基线不一致"。
 /// 各字号实测字面比在 1.22~1.44 之间，平均 1.30；粗体比值 1.18，规律一致。
 ///
-/// - `scale: 0.85`：把汉字收到这个比例。收到完全等高反而不自然——中文排版里
-///   汉字本来就该比拉丁字母略大一点，这样混排时只大 8% 左右，看着就齐了。
-/// - `y_offset_factor: -0.11`：汉字比拉丁多沉 1~2px，往上提一点跟数字坐齐。
+/// - `scale: 0.88`：把汉字收到和拉丁基本等高（顶边齐平），略大一点点更自然。
+/// - `y_offset_factor: -0.07`：配合缩放微调，让底边坐齐基线、顶边不冒头。
 ///   负值 = 上移（epaint 的约定：正值往下）。
 fn cjk_tweak() -> egui::FontTweak {
     egui::FontTweak {
@@ -279,8 +283,8 @@ struct Chosen {
 /// `choice` 为空 = **跟随系统默认**：拉丁 Segoe UI，汉字微软雅黑 UI（Windows 自己的配法）；
 /// 否则是设置页里选中的系统字体族名，中英都用它一个。
 ///
-/// 默认为什么是两套字体：汉字比拉丁大 22%、还沉 1px，`cjk_tweak()` 把汉字收到 0.85
-/// 并上提 0.11 em 之后两者才齐。选了单一系统字体时不需要这套补偿——中英出自同一份
+/// 默认为什么是两套字体：汉字比拉丁大 22%，`cjk_tweak()` 把汉字收到 0.88
+/// 并上移 0.07 em 之后两者才齐。选了单一系统字体时不需要这套补偿——中英出自同一份
 /// 字形表，天然等高。
 ///
 /// 两种情况都要装一份雅黑：默认时它是**汉字主字体**，选系统字体时它是**生僻字兜底**。
@@ -420,7 +424,7 @@ pub fn install_fonts(ctx: &egui::Context, choice: &str) {
     // ---- DirectWrite：按字体文件给字形面 ----
     //
     // 它只接管汉字簇，所以"主面"要用汉字那一份：
-    // 跟随系统时是雅黑 UI（带 0.91 / −1px 补偿），选了系统字体时是用户那份（不补偿）。
+// 跟随系统时是雅黑 UI（带 0.88 / −0.9px 补偿），选了系统字体时是用户那份（不补偿）。
     #[cfg(target_os = "windows")]
     {
         let (dw_regular, dw_bold, dw_family, scale, offset) = match &custom {
@@ -464,9 +468,9 @@ pub fn install_fonts(ctx: &egui::Context, choice: &str) {
     ctx.set_fonts(fonts);
 }
 
-/// 汉字面的 DirectWrite 补偿（雅黑 UI 实测：0.91 倍字号、上移 1px）
-const DW_CJK_SCALE_DEFAULT: f32 = 0.91;
-const DW_CJK_Y_DEFAULT: f32 = -1.0;
+/// 汉字面的 DirectWrite 补偿（雅黑 UI 实测：0.88 倍字号、上移 0.9px，和 FontTweak 对齐）
+const DW_CJK_SCALE_DEFAULT: f32 = 0.88;
+const DW_CJK_Y_DEFAULT: f32 = -0.9;
 
 /// 读系统字体；文件不存在就跳过（不算错误，接着找下一个）
 ///

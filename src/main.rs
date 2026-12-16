@@ -310,12 +310,15 @@ struct App {
     queue_menu_guard: bool,
     /// 预览全屏（只保留标题栏 + 预览）
     preview_full: bool,
+    // ---- 右侧参数区卡片的展开状态 ----
+    compress_open: bool,
+    resize_open: bool,
+    wm_open: bool,
+    other_open: bool,
     /// 切到「图片」水印后延迟一点再弹选择框（先让胶囊滑过去）
     wm_pick_at: Option<Instant>,
     /// 保存位置切到「指定文件夹」后延迟一点再弹文件夹选择框
     out_pick_at: Option<Instant>,
-    /// 输出区展开时的内容高度（上次量出来的，用于动画/占位，避免滚动条）
-    out_h: f32,
     /// 「恢复初始设置」确认弹窗
     reset_dialog_open: bool,
     /// 预览缩放（1.0 = 适应窗口）
@@ -470,9 +473,12 @@ impl App {
             queue_menu_anchor: Pos2::ZERO,
             queue_menu_guard: false,
             preview_full: false,
+            compress_open: true,
+            resize_open: false,
+            wm_open: true,
+            other_open: false,
             wm_pick_at: None,
             out_pick_at: None,
-            out_h: 420.0,
             reset_dialog_open: false,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
@@ -851,6 +857,53 @@ impl App {
                 ));
             }
         }
+    }
+
+    /// 预计总输出（只算选中的）：(原始合计, 预计输出合计)。估不出来给 None
+    fn estimate_output(&self) -> (u64, Option<u64>) {
+        let s = &self.settings;
+        let mut src = 0u64;
+        let mut done_src = 0u64;
+        let mut done_out = 0u64;
+        let mut rem_src = 0u64;
+        let mut rem: Vec<u64> = Vec::new();
+        for it in self.items.iter().filter(|i| i.checked) {
+            src += it.src_size;
+            match it.status {
+                ItemStatus::Done => {
+                    if let Some(o) = it.out_size {
+                        done_src += it.src_size;
+                        done_out += o;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            if matches!(it.status, ItemStatus::Skipped) {
+                if let Some(o) = it.out_size {
+                    done_src += it.src_size;
+                    done_out += o;
+                    continue;
+                }
+            }
+            rem_src += it.src_size;
+            rem.push(it.src_size);
+        }
+        let out = if rem_src == 0 {
+            Some(done_out)
+        } else if s.wm_only {
+            // 只加水印 ≈ 原始大小
+            Some(done_out + rem_src)
+        } else if s.mode == CompressMode::TargetSize {
+            let cap = s.target_kb as u64 * 1024;
+            Some(done_out + rem.iter().map(|&v| v.min(cap)).sum::<u64>())
+        } else if done_src > 0 {
+            let ratio = done_out as f32 / done_src as f32;
+            Some(done_out + (rem_src as f32 * ratio) as u64)
+        } else {
+            None
+        };
+        (src, out)
     }
 
     /// 队列里的格式分类（JPG/JPEG 合并、TIF/TIFF 合并）
@@ -1946,7 +1999,7 @@ impl App {
                                     self.add_files(&ctx, files);
                                 }
                             }
-                            if add_button(ui, "添加文件夹", btn_w, p).clicked() {
+                            if add_button_icon(ui, "添加文件夹", Icon::Folder, btn_w, p).clicked() {
                                 self.add_folder(&ctx);
                             }
                         });
@@ -2361,6 +2414,8 @@ impl App {
 
     fn settings_panel(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
+        // 预计总输出要在把 settings 取走之前算
+        let (est_src, est_out) = self.estimate_output();
         let mut s = std::mem::take(&mut self.settings);
         let running = self.phase == Phase::Running;
 
@@ -2378,391 +2433,78 @@ impl App {
             .exact_size(settings_w)
             .frame(
                 egui::Frame::new()
-                    .fill(p.panel)
+                    .fill(p.bg)
                     .inner_margin(egui::Margin::symmetric(12, 0)),
             )
             .show(ui, |ui| {
-                // ---- 固定底栏：输出设置（压缩 / 水印共用）----
-                egui::Panel::bottom("settings-output")
-                    .resizable(false)
-                    .frame(egui::Frame::new().fill(p.panel))
-                    .show_inside(ui, |ui| {
-                        // 上沿分隔：加粗线 + 淡淡阴影，和上面参数区分开
-                        {
-                            let top = ui.max_rect().top();
-                            let x0 = ui.max_rect().left();
-                            let x1 = ui.max_rect().right();
-                            let dark = {
-                                let c = p.panel;
-                                (c.r() as u32 + c.g() as u32 + c.b() as u32) < 3 * 110
-                            };
-                            // 浅色模式用更深的线 + 阴影；深色模式用更亮的线（阴影换浅色微光）
-                            for i in 0..5u8 {
-                                let a = (5 - i) * 7;
-                                let col = if dark {
-                                    Color32::from_white_alpha(a)
-                                } else {
-                                    Color32::from_black_alpha(a)
-                                };
-                                ui.painter().hline(
-                                    x0..=x1,
-                                    top - 1.0 - i as f32,
-                                    Stroke::new(1.0, col),
-                                );
-                            }
-                            let line = if dark {
-                                Color32::from_rgba_unmultiplied(
-                                    p.stroke.r().saturating_add(40),
-                                    p.stroke.g().saturating_add(40),
-                                    p.stroke.b().saturating_add(40),
-                                    255,
-                                )
-                            } else {
-                                Color32::from_rgba_unmultiplied(
-                                    p.stroke.r().saturating_sub(40),
-                                    p.stroke.g().saturating_sub(40),
-                                    p.stroke.b().saturating_sub(40),
-                                    255,
-                                )
-                            };
-                            ui.painter().hline(x0..=x1, top, Stroke::new(2.0, line));
-                        }
-                        let same_dir = s.out_dir.trim().is_empty()
-                            || s.out_dir.trim() == "与原图同目录";
-                        let dir_label = if same_dir {
-                            String::from("原文件夹")
-                        } else {
-                            Path::new(s.out_dir.trim())
-                                .file_name()
-                                .map(|x| x.to_string_lossy().to_string())
-                                .unwrap_or_else(|| s.out_dir.clone())
-                        };
-                        let default_tpl = s.name_template.trim() == "{name}{suffix}";
-                        let sum = if same_dir && default_tpl {
-                            String::from("默认在原文件夹，以「原文件名+后缀」保存")
-                        } else if same_dir {
-                            format!("原文件夹 · {}", s.name_template.trim())
-                        } else if default_tpl {
-                            format!("{} · 原文件名+后缀", dir_label)
-                        } else {
-                            format!("{} · {}", dir_label, s.name_template.trim())
-                        };
-                        ui.add_space(6.0);
-                        // 标题行：自己感知点击（用 painter 画字，避免 Label 吃掉 hover）
-                        let (head_rect, head) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 30.0),
-                            Sense::click(),
-                        );
-                        let cy = head_rect.center().y;
-                        let g1 = ui.painter().layout_no_wrap(
-                            String::from("输出"),
-                            theme::bold_font(14.0),
-                            p.text,
-                        );
-                        ui.painter().galley(
-                            Pos2::new(head_rect.left(), cy - g1.size().y * 0.5),
-                            g1.clone(),
-                            p.text,
-                        );
-                        // 26px 圆圈 + 粗箭头（收起 > / 展开 v）
-                        let arrow_c = Pos2::new(head_rect.right() - 16.0, cy + 2.0);
-                        let arrow_col = if head.hovered() { p.text } else { p.text_dim };
-                        ui.painter().circle_stroke(
-                            arrow_c,
-                            12.0,
-                            Stroke::new(1.4, p.stroke),
-                        );
-                        let chev: Vec<Pos2> = if self.out_open {
-                            vec![
-                                Pos2::new(arrow_c.x - 5.0, arrow_c.y - 2.5),
-                                Pos2::new(arrow_c.x, arrow_c.y + 2.5),
-                                Pos2::new(arrow_c.x + 5.0, arrow_c.y - 2.5),
-                            ]
-                        } else {
-                            vec![
-                                Pos2::new(arrow_c.x - 2.5, arrow_c.y - 5.0),
-                                Pos2::new(arrow_c.x + 2.5, arrow_c.y),
-                                Pos2::new(arrow_c.x - 2.5, arrow_c.y + 5.0),
-                            ]
-                        };
-                        ui.painter().add(egui::Shape::line(
-                            chev,
-                            Stroke::new(2.0, arrow_col),
-                        ));
-                        let arrow_x = arrow_c.x - 16.0;
-                        // 摘要：超宽就压到箭头前面
-                        let room = (arrow_x - head_rect.left() - g1.size().x - 14.0).max(20.0);
-                        let sum_txt = if ui.painter().layout_no_wrap(sum.clone(), theme::font(12.0), p.text_dim).size().x > room {
-                            let mut t = sum.clone();
-                            while t.chars().count() > 1 {
-                                t.pop();
-                                let w = ui.painter().layout_no_wrap(t.clone() + "…", theme::font(12.0), p.text_dim).size().x;
-                                if w <= room { break; }
-                            }
-                            t + "…"
-                        } else {
-                            sum.clone()
-                        };
-                        let g2 = ui.painter().layout_no_wrap(sum_txt, theme::font(12.0), p.text_dim);
-                        ui.painter().galley(
-                            Pos2::new(
-                                head_rect.left() + g1.size().x + 8.0,
-                                cy - g2.size().y * 0.5 + 1.5,
-                            ),
-                            g2,
-                            p.text_dim,
-                        );
-                        if head.clicked() {
-                            self.out_open = !self.out_open;
-                        }
-                        if head.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        // 展开/收起都做高度过渡（animate_bool_with_time 双向）
-                        let out_anim = ui.ctx().animate_bool_with_time(
-                            ui.make_persistent_id("out-open-anim"),
-                            self.out_open,
-                            0.18,
-                        );
-                        if out_anim > 0.001 {
-                            ui.add_space(2.0);
-                            // 不滚动：按内容实际高度展开（高度取上一次量出来的值），
-                            // 动画期间只做裁剪揭示。这样展开后永远不会多出一根几乎滑不动的滚动条。
-                            let full_h = if self.out_h > 10.0 { self.out_h } else { 420.0 };
-                            let reveal = (full_h * out_anim).max(1.0);
-                            let avail_w = (ui.available_width() - 12.0).max(120.0);
-                            let top = ui.cursor().min;
-                            let saved_clip = ui.clip_rect();
-                            ui.set_clip_rect(egui::Rect::from_min_size(
-                                top,
-                                Vec2::new(ui.available_width(), reveal),
-                            ));
-                            let inner = ui.scope_builder(
-                                egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
-                                    top,
-                                    Vec2::new(avail_w, full_h.max(reveal)),
-                                )),
-                                |ui| {
-                                    ui.set_width(avail_w);
-                                    ui.set_max_width(avail_w);
-                                    // 保存位置 / 重命名 / 重名策略
-                    // ---------- 保存位置 ----------
-                    section_label(ui, "保存位置", p);
-                    let same = s.out_dir.trim().is_empty()
-                        || s.out_dir.trim() == "与原图同目录";
-                    // 等待选择文件夹期间，先让胶囊停在「指定文件夹」上
-                    let showing_same = same && self.out_pick_at.is_none();
-                    if let Some(v) = segmented(
-                        ui,
-                        showing_same,
-                        &[(true, "原文件夹"), (false, "指定文件夹")],
-                        p,
-                    ) {
-                        if v {
-                            s.out_dir.clear();
-                            self.out_pick_at = None;
-                        } else if same {
-                            // 先让胶囊滑过去，等动画走完再弹文件夹选择框
-                            self.out_pick_at =
-                                Some(Instant::now() + Duration::from_millis(180));
-                        }
-                    }
-                    if !same {
-                        ui.add_space(4.0);
-                        hrow(ui, 30.0, |ui| {
-                            ui.add(line_edit(&mut s.out_dir, ui.available_width() - 54.0));
-                            if ghost_button(ui, "选择", 48.0, p).clicked() {
-                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                    s.out_dir = dir.display().to_string();
-                                }
-                            }
-                        });
-                    }
-                    // 输出目录写不进去时常驻红字提示：Windows 的「受控文件夹访问」
-                    // 会拦未签名程序写用户目录，等压完才报错太晚
-                    {
-                        let probe_dir = {
-                            let d = s.out_dir.trim();
-                            if !d.is_empty() && d != "与原图同目录" {
-                                Some(PathBuf::from(d))
-                            } else {
-                                self.items
-                                    .iter()
-                                    .filter_map(|i| i.path.as_ref())
-                                    .next()
-                                    .and_then(|p| p.parent())
-                                    .map(|d| d.to_path_buf())
-                            }
-                        };
-                        if let Some(dir) = probe_dir {
-                            if !self.out_writable(&dir) {
-                                ui.label(
-                                    RichText::new("这个位置写不进去（受控文件夹访问 / 权限），压缩会失败")
-                                        .size(13.0)
-                                        .color(p.bad),
-                                );
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    if preset(ui, "改到程序目录", false, p)
-                                        .on_hover_text("在程序旁边建一个「输出」文件夹，那个位置通常允许写")
-                                        .clicked()
-                                    {
-                                        if let Some(dir) = std::env::current_exe()
-                                            .ok()
-                                            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                                        {
-                                            s.out_dir =
-                                                dir.join("输出").display().to_string();
-                                            self.out_probe = None;
-                                        }
-                                    }
-                                    ui.label(
-                                        RichText::new("或在安全中心允许本程序")
-                                            .size(12.0)
-                                            .color(p.text_dim),
-                                    );
-                                });
-                            }
-                        }
-                    }
-                    ui.add_space(2.0);
-                    // 文件名模板：一个输入框 + 占位符胶囊，点胶囊就把它插到末尾
-                    ui.label(RichText::new("重命名格式").size(12.0).color(p.text_dim));
-                    ui.add_space(2.0);
-                    ui.add(
-                        line_edit(&mut s.name_template, ui.available_width())
-                            .hint_text("{name}{suffix}"),
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        for (tok, tip) in [
-                            ("{name}", "原文件名（不含扩展名）"),
-                            ("{suffix}", "后缀输入框里的内容，如 _min"),
-                            ("{index}", "批次序号，位数随队列规模自动扩展"),
-                            ("{date}", "源文件修改日期，形如 20241214"),
-                            ("{width}", "缩放后的宽度（像素）"),
-                            ("{height}", "缩放后的高度（像素）"),
-                            ("{foldername}", "源文件所在文件夹名"),
-                        ] {
-                            // 已包含在模板里就高亮，再点一次移除
-                            let on = s.name_template.contains(tok);
-                            if preset(ui, tok, on, p)
-                                .on_hover_text(tip)
-                                .clicked()
-                            {
-                                if on {
-                                    s.name_template = s.name_template.replace(tok, "");
-                                } else {
-                                    s.name_template.push_str(tok);
-                                }
-                            }
-                        }
-                    });
-
-                    // 后缀（模板里用到 {suffix} 才生效）
-                    hrow(ui, 30.0, |ui| {
-                        ui.label(RichText::new("后缀").size(13.0).color(p.text_dim));
-                        if ui.add(line_edit(&mut s.suffix, 90.0).hint_text("_min")).changed() {
-                            self.suffix_auto = false;
-                        }
-                    });
-                    // 示例单独一行：名字太长时中间省略，扩展名始终保留
-                    {
-                        let sample = sample_name(&s, self.items.get(self.selected));
-                        let shown = elide_name(&sample, 34);
-                        let col = p.text_dim.gamma_multiply(0.8);
-                        let g1 = ui
-                            .painter()
-                            .layout_no_wrap(String::from("例："), theme::font(12.0), col);
-                        let g2 = ui
-                            .painter()
-                            .layout_no_wrap(shown, theme::font(12.0), col);
-                        let w = g1.size().x + g2.size().x;
-                        let h = g1.size().y.max(g2.size().y);
-                        let (r, _) =
-                            ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-                        // 「例：」下移 1px 对齐
-                        let w1 = g1.size().x;
-                        ui.painter()
-                            .galley(Pos2::new(r.left(), r.top() + 1.0), g1.clone(), col);
-                        ui.painter()
-                            .galley(Pos2::new(r.left() + w1, r.top()), g2, col);
-                    }
-                    hrow(ui, 30.0, |ui| {
-                        ui.label(RichText::new("重名时").size(13.0).color(p.text_dim));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            egui::ComboBox::from_id_salt("conflict")
-                                .selected_text(s.conflict.label())
-                                .width(140.0)
-                                .show_ui(ui, |ui| {
-                                    for c in Conflict::ALL {
-                                        ui.selectable_value(&mut s.conflict, c, c.label());
-                                    }
-                                });
-                        });
-                    });
-
-                    // 覆盖原图是唯一不可撤销的选项，给它一块醒目的警示
-                    if s.conflict == Conflict::Overwrite {
-                        ui.add_space(6.0);
-                        egui::Frame::new()
-                            .fill(p.bad.gamma_multiply(0.14))
-                            .corner_radius(7)
-                            .inner_margin(egui::Margin::symmetric(9, 7))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("正在覆盖原图")
-                                        .size(13.0)
-                                        .strong()
-                                        .color(p.bad),
-                                );
-                                ui.label(
-                                    RichText::new(
-                                        "源文件会被直接改写，没有撤销。这项不会被记住，下次打开自动回到「加后缀另存」。",
-                                    )
-                                    .size(13.0)
-                                    .color(p.text_dim),
-                                );
-                            });
-                    }
-                                },
-                            );
-                            let content_h = inner.response.rect.height();
-                            ui.set_clip_rect(saved_clip);
-                            ui.advance_cursor_after_rect(egui::Rect::from_min_size(
-                                top,
-                                Vec2::new(ui.available_width(), reveal),
-                            ));
-                            if out_anim > 0.999 {
-                                self.out_h = content_h;
-                            }
-                        }
-                        ui.add_space(6.0);
-                    });
-
-                // ---- 选项卡固定在面板顶部 ----
+                // ---- 顶部标题：参数方案 + 恢复默认 ----
+                ui.add_space(12.0);
                 ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 40.0),
+                    Vec2::new(ui.available_width(), 32.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        if tab_button(ui, "压缩", self.right_tab == 0, p).clicked()
-                            && self.right_tab != 0
-                        {
-                            self.right_tab = 0;
-                            self.tab_fade_at = Some(Instant::now());
-                        }
-                        if tab_button(ui, "水印", self.right_tab == 1, p).clicked()
-                            && self.right_tab != 1
-                        {
-                            self.right_tab = 1;
-                            self.tab_fade_at = Some(Instant::now());
-                        }
+                        ui.label(
+                            RichText::new("参数方案")
+                                .font(theme::bold_font(16.0))
+                                .color(p.text),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ghost_button(ui, "恢复默认", 76.0, p).clicked() {
+                                reset_defaults = true;
+                            }
+                        });
                     },
                 );
-                ui.separator();
+                ui.add_space(8.0);
+
+                // ---- 固定底栏：预计总输出 ----
+                egui::Panel::bottom("settings-est")
+                    .resizable(false)
+                    .exact_size(58.0)
+                    .frame(egui::Frame::new().fill(p.bg))
+                    .show_inside(ui, |ui| {
+                        let r = ui.max_rect();
+                        ui.painter().hline(
+                            r.left()..=r.right(),
+                            r.top(),
+                            Stroke::new(1.0, p.stroke),
+                        );
+                        ui.add_space(9.0);
+                        let (text, pct) = match est_out {
+                            Some(out2) if est_src > 0 => {
+                                let saved = est_src.saturating_sub(out2);
+                                let pct = if est_src > 0 {
+                                    (saved as f32 / est_src as f32 * 100.0).round()
+                                } else {
+                                    0.0
+                                };
+                                (
+                                    format!("{} · 节省 {}", human_size(out2), human_size(saved)),
+                                    Some(pct),
+                                )
+                            }
+                            _ => (String::from("—"), None),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("预计总输出").size(11.0).color(p.text_dim));
+                                ui.label(
+                                    RichText::new(text)
+                                        .font(theme::bold_font(12.5))
+                                        .color(p.text),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if let Some(pct) = pct {
+                                    ui.label(
+                                        RichText::new(format!("{:.0}%", pct))
+                                            .font(theme::bold_font(12.5))
+                                            .color(p.good),
+                                    );
+                                }
+                            });
+                        });
+                    });
 
                 // 只有用户自己在滚/在拖时才记录位置：否则内容变矮时 egui 把
                 // offset 夹到 0，我们照着存就会「一开关就跳回顶部」
@@ -2773,50 +2515,63 @@ impl App {
                     // 固定 id：开关展开会增减控件，自动 id 一变滚动位置就归零
                     .id_salt("panel-scroll")
                     .auto_shrink([false, false])
-                    // 滚动条常驻：内容高度变化时不再「出现/消失」，宽度就不会跳
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     // 钉住滚动位置：开关展开让内容变高时，视口不跟着位移
                     .vertical_scroll_offset(self.panel_scroll)
                     .show(ui, |ui| {
-                    // 滚动条常驻后内容右侧要留一点白，否则控件贴着滚动条
-                    ui.set_max_width((ui.available_width() - 12.0).max(120.0));
-                    // 切换选项卡时内容淡入
-                    let fade = match self.tab_fade_at {
-                        Some(t) => {
-                            let e = t.elapsed().as_secs_f32();
-                            if e >= 0.16 {
-                                self.tab_fade_at = None;
-                                1.0
+                        // 滚动条常驻后内容右侧要留一点白，否则控件贴着滚动条
+                        ui.set_max_width((ui.available_width() - 12.0).max(120.0));
+                        ui.add_space(8.0);
+
+                        // ===================== 压缩 =====================
+                        let png_out = s.format == OutFormat::Png;
+                        let fmt_short = match s.format {
+                            OutFormat::Keep => "原格式",
+                            OutFormat::Jpeg => "JPG",
+                            OutFormat::Png => "PNG",
+                            OutFormat::Webp => "WEBP",
+                            OutFormat::Avif => "AVIF",
+                        };
+                        let comp_summary = if s.wm_only {
+                            String::from("未启用（只加水印）")
+                        } else if s.mode == CompressMode::TargetSize {
+                            format!("目标 {} KB · {}", s.target_kb, fmt_short)
+                        } else {
+                            format!(
+                                "{} {} · {}",
+                                if png_out { "色数" } else { "质量" },
+                                s.quality,
+                                fmt_short
+                            )
+                        };
+                        let mut comp_on = !s.wm_only;
+                        card(ui, p, |ui| {
+                            // 关着的时候内容不显示，箭头也按收起画（点了不会「展开空气」）
+                            let mut dummy_open = false;
+                            let open_ref = if s.wm_only {
+                                &mut dummy_open
                             } else {
-                                0.25 + 0.75 * (e / 0.16)
-                            }
-                        }
-                        None => 1.0,
-                    };
-                    ui.set_opacity(fade);
-                    ui.add_space(12.0);
-
-                    // 标题行用定高容器：左边 16 号粗字、右边 32 高的幽灵按钮，
-                    // 直接 horizontal 会按「先加进来的那行」定基线，差一两像素
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 32.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.label(
-                                RichText::new(if self.right_tab == 0 { "压缩设置" } else { "水印设置" })
-                                    .font(theme::bold_font(16.0))
-                                    .color(p.text),
+                                &mut self.compress_open
+                            };
+                            card_header(
+                                ui,
+                                Icon::Sliders,
+                                "压缩",
+                                &comp_summary,
+                                Some(&mut comp_on),
+                                open_ref,
+                                p,
                             );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ghost_button(ui, "恢复默认", 76.0, p).clicked() {
-                                    reset_defaults = true;
+                            // 开关：关 = 只加水印（水印未开时顺手打开，避免「什么都不做」）
+                            if comp_on != !s.wm_only {
+                                s.wm_only = !comp_on;
+                                if s.wm_only {
+                                    s.wm_on = true;
                                 }
-                            });
-                        },
-                    );
-                    ui.add_space(6.0);
-
-                    if self.right_tab == 0 {
+                            }
+                            if self.compress_open && !s.wm_only {
+                                ui.add_space(8.0);
+                                ui.add_enabled_ui(!s.wm_only, |ui| {
                     // ---------- 预设 ----------
                     let matched = {
                         let prof = Profile::of(&s);
@@ -2899,7 +2654,7 @@ impl App {
                     ui.add_space(8.0);
 
                     // ---------- 压缩等级 ----------
-                    section_label(ui, "压缩等级", p);
+                    ui.label(RichText::new("压缩等级").size(12.0).color(p.text_dim));
                     // 两档：指定质量 / 目标体积（内部仍用原来的三种策略，只是入口收成两档）
                     let by_quality = s.mode != CompressMode::TargetSize;
                     let mut pick_quality = by_quality;
@@ -2973,7 +2728,7 @@ impl App {
                     ui.add_space(10.0);
 
                     // ---------- 输出格式 ----------
-                    section_label(ui, "输出格式", p);
+                    ui.label(RichText::new("输出格式").size(12.0).color(p.text_dim));
                     egui::ComboBox::from_id_salt("fmt")
                         .selected_text(s.format.label())
                         .width(ui.available_width())
@@ -2989,12 +2744,41 @@ impl App {
                     ui.separator();
                     ui.add_space(8.0);
 
+                                });
+                            }
+                        });
+                        ui.add_space(10.0);
+
+                        // ===================== 尺寸调整 =====================
+                        let resize_summary = if !s.resize_on {
+                            String::from("未启用")
+                        } else {
+                            match s.resize_mode {
+                                ResizeMode::Pixels => match s.px_mode {
+                                    PxMode::Contain => {
+                                        format!("{}×{} 内", s.width, s.height)
+                                    }
+                                    PxMode::Width => format!("宽 {}", s.width),
+                                    PxMode::Height => format!("高 {}", s.height),
+                                    PxMode::Exact => format!("{}×{}", s.width, s.height),
+                                },
+                                ResizeMode::Percent => format!("{}%", s.percent),
+                                ResizeMode::LongEdge => format!("长边 {}", s.long_edge),
+                            }
+                        };
+                        card(ui, p, |ui| {
+                            card_header(
+                                ui,
+                                Icon::Resize,
+                                "尺寸调整",
+                                &resize_summary,
+                                None,
+                                &mut self.resize_open,
+                                p,
+                            );
+                            if self.resize_open {
+                                ui.add_space(6.0);
                     // ---------- 尺寸调整 ----------
-                    section_label(
-                        ui,
-                        if s.resize_on { "尺寸调整" } else { "尺寸调整 · 未启用" },
-                        p,
-                    );
                     switch(ui, "调整图片尺寸", &mut s.resize_on, p);
 
                     if s.resize_on {
@@ -3204,54 +2988,48 @@ impl App {
                         }
                     }
 
-                    // ---------- 其他（默认展开，不做折叠）----------
-                    section_label(ui, "其他", p);
-                    ui.add_enabled_ui(!running, |ui| {
-                        switch(ui, "保留 EXIF", &mut s.keep_exif, p).on_hover_text(
-                            "相机、镜头、时间、GPS 原样带走，方向和宽高按新尺寸改。\n\
-                             注意：GPS 位置也会保留，对外发图前想清楚。",
-                        );
-                        
-                        ui.add_space(8.0);
-                        capsule_slider(ui, "并发数", &mut s.concurrency, 1..=16, "", p);
-                    });
+                            }
+                        });
+                        ui.add_space(10.0);
 
-                    } else {
-                        // ================= 水印页 =================
-                        section_label(ui, "水印", p);
-                        switch(ui, "启用水印", &mut s.wm_on, p).on_hover_text(
-                            "文字水印支持 {name} {date} 占位符",
-                        );
-                        if s.wm_on {
-                            ui.add_space(2.0);
-                            switch(ui, "只加水印，不压缩", &mut s.wm_only, p).on_hover_text(
-                                "忽略压缩参数：不改尺寸、不改格式、按最高质量重编码",
-                            );
-                            if s.wm_only {
-                                ui.label(
-                                    RichText::new("压缩参数页的设置这次不会生效")
-                                        .size(11.0)
-                                        .color(p.warn),
-                                );
-                            }
-                            ui.add_space(4.0);
-                        }
-                        if !s.wm_on {
-                            s.wm_only = false;
-                        }
-                        // 后缀跟随模式自动变（用户手动改过后就不动）
-                        if self.suffix_auto {
-                            let want = if s.wm_only {
-                                "_wm"
-                            } else if s.wm_on {
-                                "_sprypic"
+                        // ===================== 水印 =====================
+                        let wm_pos_txt = [
+                            "左上", "上中", "右上", "左中", "居中", "右中", "左下", "下中",
+                            "右下",
+                        ]
+                        .get(s.wm_pos.min(8) as usize)
+                        .copied()
+                        .unwrap_or("");
+                        let wm_summary = if !s.wm_on {
+                            String::from("未启用")
+                        } else {
+                            format!(
+                                "{} · {}",
+                                if s.wm_kind == 1 { "图片水印" } else { "文字水印" },
+                                wm_pos_txt
+                            )
+                        };
+                        card(ui, p, |ui| {
+                            let mut dummy_open = false;
+                            let open_ref = if s.wm_on {
+                                &mut self.wm_open
                             } else {
-                                "_min"
+                                &mut dummy_open
                             };
-                            if s.suffix != want {
-                                s.suffix = String::from(want);
+                            card_header(
+                                ui,
+                                Icon::Droplet,
+                                "水印",
+                                &wm_summary,
+                                Some(&mut s.wm_on),
+                                open_ref,
+                                p,
+                            );
+                            if !s.wm_on {
+                                s.wm_only = false;
                             }
-                        }
+                            if self.wm_open && s.wm_on {
+                                ui.add_space(4.0);
                         ui.add_enabled_ui(s.wm_on, |ui| {
                             ui.add_space(2.0);
                             if let Some(v) = segmented(
@@ -3448,11 +3226,272 @@ impl App {
                                 capsule_slider(ui, "间距", &mut s.wm_gap, 0..=300, " %", p);
                             }
                         });
+
+                            }
+                        });
+                        // 后缀跟随模式自动变（用户手动改过后就不动）
+                        if self.suffix_auto {
+                            let want = if s.wm_only {
+                                "_wm"
+                            } else if s.wm_on {
+                                "_sprypic"
+                            } else {
+                                "_min"
+                            };
+                            if s.suffix != want {
+                                s.suffix = String::from(want);
+                            }
+                        }
+                        ui.add_space(10.0);
+
+                        // ===================== 输出 =====================
+                        let same_dir = s.out_dir.trim().is_empty()
+                            || s.out_dir.trim() == "与原图同目录";
+                        let dir_label = if same_dir {
+                            String::from("原文件夹")
+                        } else {
+                            Path::new(s.out_dir.trim())
+                                .file_name()
+                                .map(|x| x.to_string_lossy().to_string())
+                                .unwrap_or_else(|| s.out_dir.clone())
+                        };
+                        let default_tpl = s.name_template.trim() == "{name}{suffix}";
+                        let out_summary = if same_dir && default_tpl {
+                            String::from("原文件夹 · 原文件名+后缀")
+                        } else if same_dir {
+                            format!("原文件夹 · {}", s.name_template.trim())
+                        } else if default_tpl {
+                            format!("{} · 原文件名+后缀", dir_label)
+                        } else {
+                            format!("{} · {}", dir_label, s.name_template.trim())
+                        };
+                        card(ui, p, |ui| {
+                            card_header(
+                                ui,
+                                Icon::Folder,
+                                "输出",
+                                &out_summary,
+                                None,
+                                &mut self.out_open,
+                                p,
+                            );
+                            if self.out_open {
+                                ui.add_space(6.0);
+                    // ---------- 保存位置 ----------
+                    section_label(ui, "保存位置", p);
+                    let same = s.out_dir.trim().is_empty()
+                        || s.out_dir.trim() == "与原图同目录";
+                    // 等待选择文件夹期间，先让胶囊停在「指定文件夹」上
+                    let showing_same = same && self.out_pick_at.is_none();
+                    if let Some(v) = segmented(
+                        ui,
+                        showing_same,
+                        &[(true, "原文件夹"), (false, "指定文件夹")],
+                        p,
+                    ) {
+                        if v {
+                            s.out_dir.clear();
+                            self.out_pick_at = None;
+                        } else if same {
+                            // 先让胶囊滑过去，等动画走完再弹文件夹选择框
+                            self.out_pick_at =
+                                Some(Instant::now() + Duration::from_millis(180));
+                        }
+                    }
+                    if !same {
+                        ui.add_space(4.0);
+                        hrow(ui, 30.0, |ui| {
+                            ui.add(line_edit(&mut s.out_dir, ui.available_width() - 54.0));
+                            if ghost_button(ui, "选择", 48.0, p).clicked() {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    s.out_dir = dir.display().to_string();
+                                }
+                            }
+                        });
+                    }
+                    // 输出目录写不进去时常驻红字提示：Windows 的「受控文件夹访问」
+                    // 会拦未签名程序写用户目录，等压完才报错太晚
+                    {
+                        let probe_dir = {
+                            let d = s.out_dir.trim();
+                            if !d.is_empty() && d != "与原图同目录" {
+                                Some(PathBuf::from(d))
+                            } else {
+                                self.items
+                                    .iter()
+                                    .filter_map(|i| i.path.as_ref())
+                                    .next()
+                                    .and_then(|p| p.parent())
+                                    .map(|d| d.to_path_buf())
+                            }
+                        };
+                        if let Some(dir) = probe_dir {
+                            if !self.out_writable(&dir) {
+                                ui.label(
+                                    RichText::new("这个位置写不进去（受控文件夹访问 / 权限），压缩会失败")
+                                        .size(13.0)
+                                        .color(p.bad),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if preset(ui, "改到程序目录", false, p)
+                                        .on_hover_text("在程序旁边建一个「输出」文件夹，那个位置通常允许写")
+                                        .clicked()
+                                    {
+                                        if let Some(dir) = std::env::current_exe()
+                                            .ok()
+                                            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                                        {
+                                            s.out_dir =
+                                                dir.join("输出").display().to_string();
+                                            self.out_probe = None;
+                                        }
+                                    }
+                                    ui.label(
+                                        RichText::new("或在安全中心允许本程序")
+                                            .size(12.0)
+                                            .color(p.text_dim),
+                                    );
+                                });
+                            }
+                        }
+                    }
+                    ui.add_space(2.0);
+                    // 文件名模板：一个输入框 + 占位符胶囊，点胶囊就把它插到末尾
+                    ui.label(RichText::new("重命名格式").size(12.0).color(p.text_dim));
+                    ui.add_space(2.0);
+                    ui.add(
+                        line_edit(&mut s.name_template, ui.available_width())
+                            .hint_text("{name}{suffix}"),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for (tok, tip) in [
+                            ("{name}", "原文件名（不含扩展名）"),
+                            ("{suffix}", "后缀输入框里的内容，如 _min"),
+                            ("{index}", "批次序号，位数随队列规模自动扩展"),
+                            ("{date}", "源文件修改日期，形如 20241214"),
+                            ("{width}", "缩放后的宽度（像素）"),
+                            ("{height}", "缩放后的高度（像素）"),
+                            ("{foldername}", "源文件所在文件夹名"),
+                        ] {
+                            // 已包含在模板里就高亮，再点一次移除
+                            let on = s.name_template.contains(tok);
+                            if preset(ui, tok, on, p)
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                if on {
+                                    s.name_template = s.name_template.replace(tok, "");
+                                } else {
+                                    s.name_template.push_str(tok);
+                                }
+                            }
+                        }
+                    });
+
+                    // 后缀（模板里用到 {suffix} 才生效）
+                    hrow(ui, 30.0, |ui| {
+                        ui.label(RichText::new("后缀").size(13.0).color(p.text_dim));
+                        if ui.add(line_edit(&mut s.suffix, 90.0).hint_text("_min")).changed() {
+                            self.suffix_auto = false;
+                        }
+                    });
+                    // 示例单独一行：名字太长时中间省略，扩展名始终保留
+                    {
+                        let sample = sample_name(&s, self.items.get(self.selected));
+                        let shown = elide_name(&sample, 34);
+                        let col = p.text_dim.gamma_multiply(0.8);
+                        let g1 = ui
+                            .painter()
+                            .layout_no_wrap(String::from("例："), theme::font(12.0), col);
+                        let g2 = ui
+                            .painter()
+                            .layout_no_wrap(shown, theme::font(12.0), col);
+                        let w = g1.size().x + g2.size().x;
+                        let h = g1.size().y.max(g2.size().y);
+                        let (r, _) =
+                            ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+                        // 「例：」下移 1px 对齐
+                        let w1 = g1.size().x;
+                        ui.painter()
+                            .galley(Pos2::new(r.left(), r.top() + 1.0), g1.clone(), col);
+                        ui.painter()
+                            .galley(Pos2::new(r.left() + w1, r.top()), g2, col);
+                    }
+                    hrow(ui, 30.0, |ui| {
+                        ui.label(RichText::new("重名时").size(13.0).color(p.text_dim));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            egui::ComboBox::from_id_salt("conflict")
+                                .selected_text(s.conflict.label())
+                                .width(140.0)
+                                .show_ui(ui, |ui| {
+                                    for c in Conflict::ALL {
+                                        ui.selectable_value(&mut s.conflict, c, c.label());
+                                    }
+                                });
+                        });
+                    });
+
+                    // 覆盖原图是唯一不可撤销的选项，给它一块醒目的警示
+                    if s.conflict == Conflict::Overwrite {
+                        ui.add_space(6.0);
+                        egui::Frame::new()
+                            .fill(p.bad.gamma_multiply(0.14))
+                            .corner_radius(7)
+                            .inner_margin(egui::Margin::symmetric(9, 7))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("正在覆盖原图")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(p.bad),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "源文件会被直接改写，没有撤销。这项不会被记住，下次打开自动回到「加后缀另存」。",
+                                    )
+                                    .size(13.0)
+                                    .color(p.text_dim),
+                                );
+                            });
                     }
 
-                    ui.set_opacity(1.0);
-                    ui.add_space(16.0);
-                });
+                            }
+                        });
+                        ui.add_space(10.0);
+
+                        // ===================== 其他 =====================
+                        card(ui, p, |ui| {
+                            card_header(
+                                ui,
+                                Icon::Settings,
+                                "其他",
+                                "",
+                                None,
+                                &mut self.other_open,
+                                p,
+                            );
+                            if self.other_open {
+                                ui.add_space(6.0);
+                    // ---------- 其他（默认展开，不做折叠）----------
+                    ui.add_enabled_ui(!running, |ui| {
+                        switch(ui, "保留 EXIF", &mut s.keep_exif, p).on_hover_text(
+                            "相机、镜头、时间、GPS 原样带走，方向和宽高按新尺寸改。\n\
+                             注意：GPS 位置也会保留，对外发图前想清楚。",
+                        );
+                        
+                        ui.add_space(8.0);
+                        capsule_slider(ui, "并发数", &mut s.concurrency, 1..=16, "", p);
+                    });
+
+                            }
+                        });
+
+                        ui.add_space(16.0);
+                    });
                 // 用户滚动后把新位置记下来，下一帧继续钉住
                 if user_scrolling {
                     let off = scroll_out.state.clamped_offset().y;
@@ -3490,10 +3529,6 @@ impl App {
         }
     }
 
-    /// 设置页里的「界面字体」选择器。
-    ///
-    /// 列表是扫描出来的系统字体族名（`fontlist`），第一项是「跟随系统」。
-    /// 系统字体动辄两三百个，弹层里带一个搜索框 + 滚动区。
     fn font_picker(&mut self, ui: &mut egui::Ui, p: Palette) {
         let current = if self.font.is_empty() {
             String::from("跟随系统（Segoe UI + 微软雅黑）")
@@ -3955,9 +3990,9 @@ impl App {
                 let mut toggle_full = false;
 
                 // 与 compare_view 一致的「适应窗口」比例，用来显示当前缩放百分比
-                let chart_h = 28.0;
+                let chart_h = 34.0;
                 let avail_w = ui.available_width();
-                let avail_h = (ui.available_height() - chart_h - 10.0).max(120.0);
+                let avail_h = (ui.available_height() - chart_h - 12.0).max(120.0);
                 let pct = match (self.preview_dims, self.zoom) {
                     (Some((w, h)), z) if w > 0 && h > 0 => {
                         let base = ((avail_w - 48.0) / w as f32).min((avail_h - 48.0) / h as f32);
@@ -3966,10 +4001,21 @@ impl App {
                     _ => 0.0,
                 };
 
-                // 顶部工具条：‹ 文件 1/12 ›   ……   50% ⛶
-                ui.allocate_ui_with_layout(
-                    Vec2::new(avail_w, chart_h),
-                    Layout::left_to_right(Align::Center),
+                // 顶部工具条：圆角底 + ‹ 文件 1/12 ›   ……   50% ⛶
+                let (bar_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(avail_w, chart_h), Sense::hover());
+                ui.painter().rect_filled(bar_rect, RADIUS, p.panel);
+                ui.painter().rect_stroke(
+                    bar_rect,
+                    RADIUS,
+                    Stroke::new(1.0, p.stroke),
+                    egui::StrokeKind::Inside,
+                );
+                let bar_inner = bar_rect.shrink2(Vec2::new(12.0, 0.0));
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(bar_inner)
+                        .layout(Layout::left_to_right(Align::Center)),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         if icon_btn(ui, Icon::ChevronLeft, 26.0, false, p).clicked() {

@@ -22,7 +22,7 @@ pub const R_LG: f32 = 12.0;
 use crate::icons::Icon;
 use crate::theme::{self, Palette};
 
-pub const RADIUS: f32 = 10.0;
+pub const RADIUS: f32 = 8.0;
 
 /// 居中画一行文字：字号取整、落点对齐整像素，不然边缘会被重采样糊掉
 fn centered_text(ui: &Ui, rect: Rect, galley: &std::sync::Arc<egui::Galley>, fallback: Color32) {
@@ -178,6 +178,11 @@ pub fn outline_button(
 /// 加号用矢量图标而不是并进文字（"+ 加片"）：加号在字体里的粗细和位置
 /// 跟字号走，和旁边两个按钮的图标对不齐。
 pub fn add_button(ui: &mut Ui, label: &str, width: f32, p: Palette) -> Response {
+    add_button_icon(ui, label, Icon::Plus, width, p)
+}
+
+/// 带自定义图标的添加按钮（添加文件夹用 📁 线稿图标）
+pub fn add_button_icon(ui: &mut Ui, label: &str, icon: Icon, width: f32, p: Palette) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, H_CONTROL), Sense::click());
     let bg = if resp.is_pointer_button_down_on() {
         p.accent.gamma_multiply(0.28)
@@ -203,13 +208,13 @@ pub fn add_button(ui: &mut Ui, label: &str, width: f32, p: Palette) -> Response 
     icon_text_off(
         ui,
         rect,
-        Some(Icon::Plus),
+        Some(icon),
         &galley,
         13.0,
         6.0,
         p.accent,
         -1.0,
-        2.0,
+        if icon == Icon::Plus { 2.0 } else { 0.0 },
     );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -461,10 +466,10 @@ pub fn preset_sized(ui: &mut Ui, label: &str, active: bool, width: f32, p: Palet
     } else {
         p.input_bg
     };
-    ui.painter().rect_filled(rect, 13.0, bg);
+    ui.painter().rect_filled(rect, RADIUS, bg);
     ui.painter().rect_stroke(
         rect,
-        13.0,
+        RADIUS,
         Stroke::new(
             1.0,
             if active {
@@ -527,7 +532,7 @@ pub fn segmented_sized<T: PartialEq + Copy>(
     }
     let cell_w = width / options.len() as f32;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let r = height / 2.0;
+    let r = 8.0;
     ui.painter().rect_filled(rect, r, p.input_bg);
     ui.painter().rect_stroke(
         rect,
@@ -569,7 +574,7 @@ pub fn segmented_sized<T: PartialEq + Copy>(
             Pos2::new(rect.left() + pos * cell_w + 2.0, rect.top() + 2.0),
             Vec2::new(cell_w - 4.0, height - 4.0),
         );
-        ui.painter().rect_filled(pill, r - 2.0, p.panel);
+        ui.painter().rect_filled(pill, 6.0, p.panel);
         ui.painter().rect_stroke(
             pill,
             r - 2.0,
@@ -1025,17 +1030,20 @@ pub fn compare_view(
             ui.painter()
                 .vline(x, img_rect.y_range(), Stroke::new(1.6, Color32::WHITE));
 
-            for (r, a) in [(19.0, 8u8), (17.5, 14), (16.5, 22)] {
+            // 手柄：36px 白色圆盘 + 外发光投影 + 深色细描边（浅色图片上也看得清）
+            for (r, a) in [(24.0, 10u8), (22.0, 16), (20.5, 26), (19.5, 40)] {
                 ui.painter().circle_filled(c, r, Color32::from_black_alpha(a));
             }
-            ui.painter().circle_filled(c, 15.0, Color32::WHITE);
+            ui.painter().circle_filled(c, 18.0, Color32::WHITE);
             ui.painter()
-                .circle_stroke(c, 15.0, Stroke::new(1.0, Color32::from_black_alpha(24)));
-            let arrow = Stroke::new(1.8, Color32::from_rgb(0x47, 0x55, 0x69));
+                .circle_stroke(c, 18.0, Stroke::new(1.4, Color32::from_black_alpha(70)));
+            ui.painter()
+                .circle_stroke(c, 16.6, Stroke::new(0.8, Color32::from_black_alpha(30)));
+            let arrow = Stroke::new(2.1, Color32::from_rgb(0x47, 0x55, 0x69));
             for dir in [-1.0f32, 1.0] {
-                let tip = Pos2::new(c.x + 6.0 * dir, c.y);
-                let a1 = Pos2::new(c.x + 2.4 * dir, c.y - 4.6);
-                let a2 = Pos2::new(c.x + 2.4 * dir, c.y + 4.6);
+                let tip = Pos2::new(c.x + 7.2 * dir, c.y);
+                let a1 = Pos2::new(c.x + 2.9 * dir, c.y - 5.4);
+                let a2 = Pos2::new(c.x + 2.9 * dir, c.y + 5.4);
                 ui.painter().add(egui::Shape::line(vec![a1, tip, a2], arrow));
             }
             } // end !single
@@ -1195,6 +1203,137 @@ fn corner_tag(
             vg,
             fg,
         );
+    }
+}
+
+/// 卡片外框：白底 + 1px 边 + 12 圆角（右侧参数区、分组用）
+pub fn card<R>(ui: &mut Ui, p: Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(p.panel)
+        .stroke(Stroke::new(1.0, p.stroke))
+        .corner_radius(12)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| add(ui))
+        .inner
+}
+
+/// 截断到指定像素宽度（末尾加 …）
+fn elide_to_width(
+    painter: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_w: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut t = text.to_owned();
+    let mut g = painter.layout_no_wrap(t.clone(), font.clone(), color);
+    if g.size().x <= max_w {
+        return g;
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while chars.len() > 1 {
+        chars.pop();
+        let cand: String = chars.iter().collect::<String>() + "…";
+        g = painter.layout_no_wrap(cand, font.clone(), color);
+        if g.size().x <= max_w {
+            return g;
+        }
+    }
+    g
+}
+
+/// 卡片标题行：图标 + 标题 + 摘要 + [开关] + 折叠箭头；点行（开关除外）切换展开
+pub fn card_header(
+    ui: &mut Ui,
+    icon: Icon,
+    title: &str,
+    summary: &str,
+    toggle: Option<&mut bool>,
+    open: &mut bool,
+    p: Palette,
+) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
+    let cy = rect.center().y;
+
+    // 右侧：折叠箭头
+    let chev_pos = Pos2::new(rect.right() - 8.0, cy);
+    let chev = if *open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    chev.paint_centered(ui.painter(), chev_pos, 14.0, p.text_dim);
+
+    // 开关
+    let mut sw_rect: Option<Rect> = None;
+    if let Some(on) = toggle.as_ref() {
+        let sw = Rect::from_min_size(
+            Pos2::new(rect.right() - 22.0 - 34.0, cy - 9.0),
+            Vec2::new(34.0, 18.0),
+        );
+        sw_rect = Some(sw);
+        let t = ui.ctx().animate_bool_with_time(
+            ui.id().with(("card-switch", title)),
+            **on,
+            0.12,
+        );
+        let off = blend(p.input_bg, p.text_dim.gamma_multiply(0.9), 0.55);
+        let bg = blend(off, p.accent, t);
+        ui.painter().rect_filled(sw, 9.0, bg);
+        let kx = sw.left() + 9.0 + (sw.width() - 18.0) * t;
+        ui.painter().circle_filled(Pos2::new(kx, cy), 7.0, p.panel);
+    }
+
+    // 摘要（右对齐到开关/箭头左侧，太长就省略）
+    let right_limit = sw_rect
+        .map(|r| r.left() - 10.0)
+        .unwrap_or(rect.right() - 22.0);
+    let title_g = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), theme::bold_font(13.5), p.text);
+    let title_x = rect.left() + 22.0;
+    let sum_max = (right_limit - title_x - title_g.size().x - 12.0).max(0.0);
+    if sum_max > 12.0 {
+        let g = elide_to_width(ui.painter(), summary, theme::font(11.5), p.text_dim, sum_max);
+        let sx = right_limit - g.size().x;
+        ui.painter()
+            .galley(Pos2::new(sx, cy - g.size().y * 0.5), g, p.text_dim);
+    }
+
+    // 左侧：图标 + 标题
+    icon.paint_centered(
+        ui.painter(),
+        Pos2::new(rect.left() + 8.0, cy),
+        16.0,
+        if *open { p.text_dim } else { p.text_dim.gamma_multiply(0.85) },
+    );
+    ui.painter().galley(
+        Pos2::new(title_x, cy - title_g.size().y * 0.5),
+        title_g,
+        p.text,
+    );
+
+    // 交互：整行先占（下层），开关后注册（上层）；否则整行会把开关的点击吃掉
+    let hdr = ui.interact(rect, ui.scope_id().with(("card-hdr", title)), Sense::click());
+    let mut over_switch = false;
+    if let Some(sw) = sw_rect {
+        let r = ui.interact(sw, ui.scope_id().with(("card-tog", title)), Sense::click());
+        if r.hovered() {
+            over_switch = true;
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if r.clicked() {
+            if let Some(on) = toggle {
+                *on = !*on;
+            }
+        }
+    }
+    if hdr.clicked() && !over_switch {
+        *open = !*open;
+    }
+    if hdr.hovered() && !over_switch {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 }
 
