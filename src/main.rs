@@ -179,6 +179,25 @@ enum Phase {
     Done,
 }
 
+/// 队列排序方式
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SortKey {
+    Modified,
+    Size,
+    Name,
+}
+
+impl SortKey {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Modified => "修改日期",
+            Self::Size => "文件大小",
+            Self::Name => "名称",
+        }
+    }
+    const ALL: [SortKey; 3] = [SortKey::Modified, SortKey::Size, SortKey::Name];
+}
+
 struct App {
     items: Vec<QueueItem>,
     selected: usize,
@@ -282,6 +301,15 @@ struct App {
     wm_img_touched: bool,
     /// 批量处理时自动跟随进度切换选中项（用户手动点队列就关掉）
     auto_follow: bool,
+    // ---- 队列排序 / 格式筛选 / 弹层 ----
+    queue_sort: SortKey,
+    queue_filter: Option<String>,
+    queue_menu_open: bool,
+    queue_menu_anchor: Pos2,
+    /// 刚打开弹层的这一帧，不要被「点外面关闭」立刻关掉
+    queue_menu_guard: bool,
+    /// 预览全屏（只保留标题栏 + 预览）
+    preview_full: bool,
     /// 切到「图片」水印后延迟一点再弹选择框（先让胶囊滑过去）
     wm_pick_at: Option<Instant>,
     /// 保存位置切到「指定文件夹」后延迟一点再弹文件夹选择框
@@ -436,6 +464,12 @@ impl App {
             suffix_auto: true,
             wm_img_touched: false,
             auto_follow: false,
+            queue_sort: SortKey::Name,
+            queue_filter: None,
+            queue_menu_open: false,
+            queue_menu_anchor: Pos2::ZERO,
+            queue_menu_guard: false,
+            preview_full: false,
             wm_pick_at: None,
             out_pick_at: None,
             out_h: 420.0,
@@ -816,6 +850,168 @@ impl App {
                     egui::TextureOptions::LINEAR,
                 ));
             }
+        }
+    }
+
+    /// 队列里的格式分类（JPG/JPEG 合并、TIF/TIFF 合并）
+    fn fmt_class(ext: &str) -> String {
+        match ext.to_ascii_uppercase().as_str() {
+            "JPG" | "JPEG" => String::from("JPEG"),
+            "TIF" | "TIFF" => String::from("TIFF"),
+            other => other.to_string(),
+        }
+    }
+
+    fn queue_formats(&self) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for it in &self.items {
+            let e = it
+                .path
+                .as_ref()
+                .and_then(|p| p.extension())
+                .map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if e.is_empty() {
+                continue;
+            }
+            let c = Self::fmt_class(&e);
+            if !v.contains(&c) {
+                v.push(c);
+            }
+        }
+        v
+    }
+
+    /// 按格式筛选：命中的自动勾选，其它取消勾选（None = 全部勾选）
+    fn apply_format_filter(&mut self, ext: Option<String>) {
+        for it in self.items.iter_mut() {
+            let e = it
+                .path
+                .as_ref()
+                .and_then(|p| p.extension())
+                .map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let c = Self::fmt_class(&e);
+            it.checked = match &ext {
+                Some(f) => *f == c,
+                None => true,
+            };
+        }
+        self.queue_filter = ext;
+        self.save_session();
+    }
+
+    fn sort_queue(&mut self, key: SortKey) {
+        let selected_path = self.items.get(self.selected).and_then(|i| i.path.clone());
+        match key {
+            SortKey::Name => self
+                .items
+                .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            SortKey::Size => self.items.sort_by(|a, b| b.src_size.cmp(&a.src_size)),
+            SortKey::Modified => {
+                let stamp = |p: &Option<std::path::PathBuf>| -> std::time::SystemTime {
+                    p.as_ref()
+                        .and_then(|x| std::fs::metadata(x).ok())
+                        .and_then(|m| m.modified().ok())
+                        .unwrap_or(std::time::UNIX_EPOCH)
+                };
+                self.items.sort_by(|a, b| stamp(&b.path).cmp(&stamp(&a.path)));
+            }
+        }
+        self.queue_sort = key;
+        if let Some(path) = selected_path {
+            if let Some(idx) = self
+                .items
+                .iter()
+                .position(|i| i.path.as_ref() == Some(&path))
+            {
+                self.selected = idx;
+            }
+        }
+        // 索引全变了：作废在途缩略图/预览任务
+        self.epoch += 1;
+        self.thumbs.clear();
+        for i in self.items.iter_mut() {
+            if i.thumb.is_none() {
+                i.thumb_req = false;
+            }
+        }
+        self.preview_for = None;
+        self.save_session();
+    }
+
+    /// 队列栏的「排序 + 筛选」弹层
+    fn queue_menu_popup(&mut self, ctx: &egui::Context) {
+        if !self.queue_menu_open {
+            return;
+        }
+        let p = self.palette();
+        let formats = self.queue_formats();
+        let cur_sort = self.queue_sort;
+        let cur_filter = self.queue_filter.clone();
+        let mut new_sort: Option<SortKey> = None;
+        let mut new_filter: Option<Option<String>> = None;
+        let area = egui::Area::new(egui::Id::new("queue-menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(self.queue_menu_anchor)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .stroke(Stroke::new(1.0, p.stroke))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(8, 8))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 6],
+                        blur: 16,
+                        spread: 0,
+                        color: Color32::from_black_alpha(50),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(188.0);
+                        ui.label(RichText::new("排序").size(11.0).color(p.text_dim));
+                        ui.add_space(2.0);
+                        for key in SortKey::ALL {
+                            let r = menu_row(ui, key.label(), cur_sort == key, p);
+                            if r.clicked() {
+                                new_sort = Some(key);
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("按格式筛选（自动勾选并取消其它）")
+                                .size(11.0)
+                                .color(p.text_dim),
+                        );
+                        ui.add_space(2.0);
+                        if menu_row(ui, "全部", cur_filter.is_none(), p).clicked() {
+                            new_filter = Some(None);
+                        }
+                        for f in &formats {
+                            let active = cur_filter.as_deref() == Some(f.as_str());
+                            if menu_row(ui, f, active, p).clicked() {
+                                new_filter = Some(Some(f.clone()));
+                            }
+                        }
+                    });
+            });
+        let rect = area.response.rect;
+        let clicked_any = ctx.input(|i| i.pointer.any_click());
+        let pos = ctx.input(|i| i.pointer.interact_pos());
+        if self.queue_menu_guard {
+            self.queue_menu_guard = false;
+        } else if clicked_any && pos.map_or(true, |q| !rect.contains(q)) {
+            self.queue_menu_open = false;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.queue_menu_open = false;
+        }
+        if let Some(k) = new_sort {
+            self.sort_queue(k);
+        }
+        if let Some(f) = new_filter {
+            self.apply_format_filter(f);
         }
     }
 
@@ -1715,7 +1911,7 @@ impl App {
     }
     fn queue_panel(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
-        // 按 gpui 版的比例：队列 22%（300~460），预览自适应，参数 24%（300~420）
+        // 队列 22%（300~460），预览自适应，参数 24%
         let win_w = ui.max_rect().width();
         let queue_w = (win_w * 0.22).clamp(300.0, 460.0);
         egui::Panel::left("queue")
@@ -1724,66 +1920,91 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
+                    .inner_margin(egui::Margin::symmetric(0, 0)),
             )
             .show(ui, |ui| {
                 let ctx = ui.ctx().clone();
-                ui.add_space(12.0);
 
-                // 两个按钮平分整行（原来的固定 104 宽挤在中间，两边空太多）
-                const BTN_GAP: f32 = 8.0;
-                let btn_w = ((ui.available_width() - BTN_GAP) / 2.0).max(90.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = BTN_GAP;
-                    if add_button(ui, "添加图片", btn_w, p).clicked() {
-                        if let Some(files) = rfd::FileDialog::new()
-                            .add_filter(
-                                "图片",
-                                &["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "ico"],
-                            )
-                            .pick_files()
-                        {
-                            self.add_files(&ctx, files);
-                        }
-                    }
-                    if add_button(ui, "添加文件夹", btn_w, p).clicked() {
-                        self.add_folder(&ctx);
-                    }
-                });
-                ui.add_space(12.0);
+                // 顶部固定区（左右 12 内边距；列表整行铺满、不受这个内边距影响）
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(12, 0))
+                    .show(ui, |ui| {
+                        ui.add_space(12.0);
 
-                // 标题行放进定高容器里：左边是 16 号粗字、右边是 32 高的幽灵按钮，
-                // 直接 horizontal 会让左边那行按「当前行高」先落位，右边按钮出现后
-                // 行变高了，两者基线就差一两像素
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 32.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.label(
-                            RichText::new("队列")
-                                .font(theme::bold_font(16.0))
-                                .color(p.text),
-                        );
-                        chip(ui, &format!("{}", self.items.len()), p.text_dim, p.input_bg);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ghost_button(ui, "全选", 44.0, p).clicked() {
-                                for item in self.items.iter_mut() {
-                                    item.checked = true;
+                        const BTN_GAP: f32 = 8.0;
+                        let btn_w = ((ui.available_width() - BTN_GAP) / 2.0).max(90.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = BTN_GAP;
+                            if add_button(ui, "添加图片", btn_w, p).clicked() {
+                                if let Some(files) = rfd::FileDialog::new()
+                                    .add_filter(
+                                        "图片",
+                                        &["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "ico"],
+                                    )
+                                    .pick_files()
+                                {
+                                    self.add_files(&ctx, files);
                                 }
                             }
-                            if ghost_button(ui, "反选", 44.0, p).clicked() {
-                                for item in self.items.iter_mut() {
-                                    item.checked = !item.checked;
-                                }
-                            }
-                            if ghost_button(ui, "清空", 44.0, p).clicked() {
-                                self.clear_queue();
+                            if add_button(ui, "添加文件夹", btn_w, p).clicked() {
+                                self.add_folder(&ctx);
                             }
                         });
-                    },
-                );
+                        ui.add_space(10.0);
 
-                ui.add_space(10.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), 30.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.label(
+                                    RichText::new("队列")
+                                        .font(theme::bold_font(16.0))
+                                        .color(p.text),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "已选 {} / {}",
+                                        self.checked_count(),
+                                        self.items.len()
+                                    ))
+                                    .size(11.5)
+                                    .color(p.text_dim),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    // 排序 + 筛选
+                                    let r = icon_btn(
+                                        ui,
+                                        Icon::SortFilter,
+                                        26.0,
+                                        self.queue_menu_open,
+                                        p,
+                                    );
+                                    if r.clicked() {
+                                        self.queue_menu_open = !self.queue_menu_open;
+                                        self.queue_menu_guard = self.queue_menu_open;
+                                        self.queue_menu_anchor =
+                                            Pos2::new(r.rect.left(), r.rect.bottom() + 4.0);
+                                    }
+                                    if ghost_button_small(ui, "清空", p).clicked() {
+                                        self.clear_queue();
+                                    }
+                                    if ghost_button_small(ui, "反选", p).clicked() {
+                                        for item in self.items.iter_mut() {
+                                            item.checked = !item.checked;
+                                        }
+                                    }
+                                    if ghost_button_small(ui, "全选", p).clicked() {
+                                        for item in self.items.iter_mut() {
+                                            item.checked = true;
+                                        }
+                                    }
+                                });
+                            },
+                        );
+                        ui.add_space(8.0);
+                    });
 
                 if self.items.is_empty() {
                     ui.add_space(36.0);
@@ -1799,6 +2020,11 @@ impl App {
                     return;
                 }
 
+                // 有「处理中」就按帧重绘，进度圈才会转
+                if self.items.iter().any(|i| i.status == ItemStatus::Working) {
+                    ctx.request_repaint_after(Duration::from_millis(60));
+                }
+
                 let selected = self.selected;
                 let mut clicked_row = None;
                 let total = self.items.len();
@@ -1807,22 +2033,15 @@ impl App {
                 let items = &mut self.items;
                 let thumbs = &self.thumbs;
 
-                // 行高和「显示几行文字」必须由同一个条件决定，否则内容会顶出行框。
-                // 宽队列：名字 + 路径 + 体积（84）；窄队列：名字 + 体积（64）
                 let show_path = ui.available_width() >= 280.0;
                 let row_h = if show_path { ROW_HEIGHT } else { 64.0 };
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ScrollArea::vertical()
-                    // 固定 id：上面的控件增减时自动 id 会变，滚动位置就丢了
                     .id_salt("queue-scroll")
                     .auto_shrink([false, false])
                     .show_rows(ui, row_h, total, |ui, range| {
-                        // 行与行之间不留缝，整块铺满
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        // 行内文字不做文本选择：否则鼠标指到文件名会变成 I 型光标，
-                        // 和整行的手型来回跳
                         ui.style_mut().interaction.selectable_labels = false;
-                        // 缩略图只给看得见的行要：90 张全解码要十几秒，而一屏只有十几行
                         for i in range.clone() {
                             let item = &mut items[i];
                             if item.thumb.is_none() && !item.thumb_req {
@@ -1837,16 +2056,14 @@ impl App {
                             let item = &mut items[i];
                             let is_sel = i == selected;
 
-                            // 整行先占一块点击区，再画内容：egui 的命中测试里
-                            // **后注册的控件在上面**，所以勾选框照样抢得到自己的点击。
-                            // 之前把行点击放在最后注册，结果整行都被它吃掉，勾选框点不动。
+                            // 整行先占一块点击区，再画内容（后注册的控件在上面，勾选框抢得到点击）
                             let row_rect = Rect::from_min_size(
                                 ui.cursor().min,
                                 Vec2::new(ui.available_width(), row_h),
                             );
                             let row_resp =
                                 ui.interact(row_rect, ui.scope_id().with(("row", i)), Sense::click());
-                            // 斑马纹：奇数行铺一层极淡的底，整块铺满（不缩进、不圆角）
+                            // 斑马纹：整行铺满（现在左右没有额外边距了）
                             let zebra = if i % 2 == 1 {
                                 p.hover.gamma_multiply(0.45)
                             } else {
@@ -1859,14 +2076,12 @@ impl App {
                             } else {
                                 zebra
                             };
-                            // 上下各外扩半像素：否则相邻行之间会露出细缝
                             ui.painter().rect_filled(
                                 row_rect.expand2(Vec2::new(0.0, 0.5)),
                                 0.0,
                                 bg,
                             );
                             if is_sel {
-                                // 左侧 4px 主题色竖线（规范：选中 = 底色 + 左竖条）
                                 let bar = Rect::from_min_size(
                                     row_rect.min,
                                     Vec2::new(4.0, row_rect.height()),
@@ -1876,12 +2091,6 @@ impl App {
 
                             let name = item.name.clone();
                             let status = item.status;
-                            let ext = item
-                                .path
-                                .as_ref()
-                                .and_then(|q| q.extension())
-                                .map(|e| e.to_string_lossy().to_string())
-                                .unwrap_or_default();
                             let dir = item
                                 .path
                                 .as_ref()
@@ -1894,275 +2103,246 @@ impl App {
                             let dims = item.dims;
                             let note = item.note.clone().unwrap_or_default();
 
-                            let (st_fg, st_bg, st_icon) = match status {
-                                ItemStatus::Done => {
-                                    (p.good, p.good.gamma_multiply(0.14), Some(Icon::Check))
-                                }
-                                ItemStatus::Working => {
-                                    (p.accent, p.accent.gamma_multiply(0.16), None)
-                                }
-                                ItemStatus::Failed => {
-                                    (p.bad, p.bad.gamma_multiply(0.14), Some(Icon::Alert))
-                                }
-                                ItemStatus::Skipped => {
-                                    (p.warn, p.warn.gamma_multiply(0.14), Some(Icon::Alert))
-                                }
-                                ItemStatus::Pending => (p.text_dim, p.input_bg, None),
-                            };
-                            // 徽章宽度先量出来：文件名那一列要让位，不能靠截断硬挤
-                            // 右侧徽章整列固定宽度：格式徽标和状态徽章都在这 62 里右对齐
-                            const BADGE_COL: f32 = 62.0;
-                            let badge_w = BADGE_COL;
-                            let fmt_w = BADGE_COL;
+                            // 右侧状态列：整列固定宽度（圆点/进度圈/对勾）
+                            const STATUS_COL: f32 = 36.0;
 
                             egui::Frame::new()
-                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .inner_margin(egui::Margin::symmetric(10, 6))
                                 .show(ui, |ui| {
-                                    // 定高 + 交叉轴居中：勾选框、缩略图、三行文字
-                                    // 全部按行中线摆，不会一个贴顶一个居中
                                     ui.allocate_ui_with_layout(
                                         Vec2::new(ui.available_width(), row_h - 12.0),
                                         Layout::left_to_right(Align::Center),
                                         |ui| {
-                                        check_box(ui, &mut item.checked, p);
-                                        thumbnail(ui, item.thumb.as_ref(), p, 44.0);
+                                            check_box(ui, &mut item.checked, p);
+                                            thumbnail(ui, item.thumb.as_ref(), p, 44.0);
 
-                                        // 和徽章之间多留 6pt，两行文字不会贴着徽章
-                                        let col_w = (ui.available_width() - BADGE_COL - 16.0).max(96.0);
-                                        // 窄窗口下按可用宽度丢信息：路径 → 迷你条/百分比
-                                        let show_ratio = show_path && col_w >= 230.0;
-                                        // 行内排布（按需求）：
-                                        // 三行：名字/路径/体积在整行可用高度里均匀分布
-                                        // 两行：首行顶对齐缩略图上沿，末行底对齐下沿
-                                        let avail_h = row_h - 12.0;
-                                        const SUM3: f32 = 54.0; // 20 + 17 + 17
-                                        const SUM2: f32 = 37.0; // 20 + 17
-                                        let (gap, text_top_pad) = if show_path {
-                                            let g = ((avail_h - SUM3) / 4.0).max(2.0);
-                                            (g, g)
-                                        } else {
-                                            (
-                                                (44.0 - SUM2).max(4.0),
-                                                // 两行时实测整体偏下，统一上提 4px
-                                                ((avail_h - 44.0) * 0.5 - 6.0).max(1.0),
-                                            )
-                                        };
-                                        let text_h: f32 = if show_path { avail_h } else { 44.0 };
-                                        let tc = ui.allocate_ui_with_layout(
-                                            Vec2::new(col_w, text_h),
-                                            Layout::top_down(Align::Min),
-                                            |ui| {
-                                            ui.spacing_mut().item_spacing.y = gap;
-                                            ui.add_space(text_top_pad);
-
-                                            // 第一行：文件名（左对齐、截断）+ 格式徽章 + 状态徽章。
-                            // 宽度都先量好再摆——只靠截断硬挤会把徽章顶出面板。
-                            // 文件名用固定宽度的子布局而不是 add_sized：后者会把
-                            // 内容按容器居中，短文件名就飘到中间去了
-                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 6.0;
-                                                // col_w 已经扣过徽章宽度，这里直接用满
-                                                let name_w = col_w.max(40.0);
-                                                ui.allocate_ui_with_layout(
-                                                    Vec2::new(name_w, 20.0),
-                                                    Layout::left_to_right(Align::Center),
-                                                    |ui| {
-                                                        // 把这一格的宽度撑满，文件名短也占住整列，
-                                                        // 后面的徽章才会在每一行落在同一个 x 上
-                                                        ui.set_min_width(name_w);
-                                                        // 只有文件名这一块带 tooltip（egui 自带延迟）：
-                                                        // 整行都挂的话，鼠标一进队列就来一个、
-                                                        // 停在文件名上 1 秒又冒一个，互相挡
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(name.clone())
-                                                                    .size(13.5)
-                                                                    .color(p.text),
-                                                            )
-                                                            .truncate(),
-                                                        )
-                                                        .on_hover_text(name.clone());
-                                                    },
-                                                );
-                                            });
-
-                                            // 第二行：所在目录，灰色小字（窄窗口下省掉）
-                                            if show_path && !dir.is_empty() {
-                                                ui.allocate_ui_with_layout(
-                                                    Vec2::new(col_w, 17.0),
-                                                    Layout::left_to_right(Align::Center),
-                                                    |ui| {
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(dir.clone())
-                                                                    .size(12.0)
-                                                                    .color(
-                                                                        p.text_dim
-                                                                            .gamma_multiply(0.8),
-                                                                    ),
-                                                            )
-                                                            .truncate(),
-                                                        );
-                                                    },
-                                                );
-                                            }
-
-                                            // 第三行：体积变化 + 迷你条 + 节省率
+                                            let col_w =
+                                                (ui.available_width() - STATUS_COL - 8.0).max(96.0);
+                                            let show_ratio = show_path && col_w >= 230.0;
+                                            let avail_h = row_h - 12.0;
+                                            const SUM3: f32 = 54.0; // 20 + 17 + 17
+                                            const SUM2: f32 = 37.0; // 20 + 17
+                                            let (gap, text_top_pad) = if show_path {
+                                                let g = ((avail_h - SUM3) / 4.0).max(2.0);
+                                                (g, g)
+                                            } else {
+                                                (
+                                                    (44.0 - SUM2).max(4.0),
+                                                    ((avail_h - 44.0) * 0.5 - 6.0).max(1.0),
+                                                )
+                                            };
+                                            let text_h: f32 = if show_path { avail_h } else { 44.0 };
                                             ui.allocate_ui_with_layout(
-                                                Vec2::new(col_w, 17.0),
-                                                Layout::left_to_right(Align::Center),
+                                                Vec2::new(col_w, text_h),
+                                                Layout::top_down(Align::Min),
                                                 |ui| {
-                                                ui.spacing_mut().item_spacing.x = 6.0;
-                                                match (status, out_size) {
-                                                    (ItemStatus::Done, Some(o))
-                                                        if o == src_size =>
-                                                    {
-                                                        ui.label(
-                                                            RichText::new(human_size(src_size))
-                                                                .size(12.0)
-                                                                .color(p.text_dim),
-                                                        );
-                                                        ui.label(
-                                                            RichText::new("已是最优")
-                                                                .size(12.0)
-                                                                .color(p.warn),
-                                                        );
-                                                    }
-                                                    (
-                                                        ItemStatus::Done | ItemStatus::Skipped,
-                                                        Some(o),
-                                                    ) => {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{} → {}",
-                                                                human_size(src_size),
-                                                                human_size(o)
-                                                            ))
-                                                            .font(theme::bold_font(12.5))
-                                                            .color(p.text),
-                                                        );
-                                                        if show_ratio {
-                                                            // 迷你条：长度就是节省比例，
-                                                            // 一排扫下去比只看百分数直观
-                                                            let (bar, _) = ui.allocate_exact_size(
-                                                                Vec2::new(40.0, 4.0),
-                                                                Sense::hover(),
-                                                            );
-                                                            mini_bar(
-                                                                ui.painter(),
-                                                                bar,
-                                                                ratio,
-                                                                p.good,
-                                                                p.input_bg,
-                                                            );
-                                                            ui.label(
-                                                                RichText::new(ratio_text(ratio))
-                                                                    .font(theme::bold_font(12.0))
-                                                                    .color(p.good),
-                                                            );
-                                                        }
-                                                    }
-                                                    (ItemStatus::Failed, _) => {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{} · {}",
-                                                                human_size(src_size),
-                                                                note
-                                                            ))
-                                                            .size(12.0)
-                                                            .color(p.bad),
+                                                    ui.spacing_mut().item_spacing.y = gap;
+                                                    ui.add_space(text_top_pad);
+
+                                                    // 第一行：文件名（纯文本，格式徽章已按设计稿去掉）
+                                                    ui.allocate_ui_with_layout(
+                                                        Vec2::new(col_w, 20.0),
+                                                        Layout::left_to_right(Align::Center),
+                                                        |ui| {
+                                                            ui.set_min_width(col_w);
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(name.clone())
+                                                                        .size(13.5)
+                                                                        .color(p.text),
+                                                                )
+                                                                .truncate(),
+                                                            )
+                                                            .on_hover_text(name.clone());
+                                                        },
+                                                    );
+
+                                                    // 第二行：所在目录（窄窗口省掉）
+                                                    if show_path && !dir.is_empty() {
+                                                        ui.allocate_ui_with_layout(
+                                                            Vec2::new(col_w, 17.0),
+                                                            Layout::left_to_right(Align::Center),
+                                                            |ui| {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(dir.clone())
+                                                                            .size(12.0)
+                                                                            .color(
+                                                                                p.text_dim
+                                                                                    .gamma_multiply(0.8),
+                                                                            ),
+                                                                    )
+                                                                    .truncate(),
+                                                                );
+                                                            },
                                                         );
                                                     }
-                                                    (ItemStatus::Working, _) => {
-                                                        ui.label(
-                                                            RichText::new("处理中…")
-                                                                .size(12.0)
-                                                                .color(p.accent),
-                                                        );
-                                                    }
-                                                    _ => {
-                                                        ui.label(
-                                                            RichText::new(human_size(src_size))
-                                                                .size(12.0)
-                                                                .color(p.text_dim),
-                                                        );
-                                                        if let Some((w, h)) = dims {
-                                                            ui.label(
-                                                                RichText::new(format!(
-                                                                    "· {w}×{h}"
-                                                                ))
-                                                                .size(12.0)
-                                                                .color(
-                                                                    p.text_dim.gamma_multiply(0.8),
-                                                                ),
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                            },
+
+                                                    // 第三行：体积变化 + 迷你条 + 节省率（文字与以前一致）
+                                                    ui.allocate_ui_with_layout(
+                                                        Vec2::new(col_w, 17.0),
+                                                        Layout::left_to_right(Align::Center),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                                            match (status, out_size) {
+                                                                (ItemStatus::Done, Some(o))
+                                                                    if o == src_size =>
+                                                                {
+                                                                    ui.label(
+                                                                        RichText::new(human_size(
+                                                                            src_size,
+                                                                        ))
+                                                                        .size(12.0)
+                                                                        .color(p.text_dim),
+                                                                    );
+                                                                    ui.label(
+                                                                        RichText::new("已是最优")
+                                                                            .size(12.0)
+                                                                            .color(p.warn),
+                                                                    );
+                                                                }
+                                                                (
+                                                                    ItemStatus::Done
+                                                                    | ItemStatus::Skipped,
+                                                                    Some(o),
+                                                                ) => {
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "{} → {}",
+                                                                            human_size(src_size),
+                                                                            human_size(o)
+                                                                        ))
+                                                                        .font(theme::bold_font(12.5))
+                                                                        .color(p.text),
+                                                                    );
+                                                                    if show_ratio {
+                                                                        let (bar, _) = ui.allocate_exact_size(
+                                                                            Vec2::new(40.0, 4.0),
+                                                                            Sense::hover(),
+                                                                        );
+                                                                        mini_bar(
+                                                                            ui.painter(),
+                                                                            bar,
+                                                                            ratio,
+                                                                            p.good,
+                                                                            p.input_bg,
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                ratio_text(ratio),
+                                                                            )
+                                                                            .font(theme::bold_font(12.0))
+                                                                            .color(p.good),
+                                                                        );
+                                                                    }
+                                                                }
+                                                                (ItemStatus::Failed, _) => {
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "{} · {}",
+                                                                            human_size(src_size),
+                                                                            note
+                                                                        ))
+                                                                        .size(12.0)
+                                                                        .color(p.bad),
+                                                                    );
+                                                                }
+                                                                (ItemStatus::Working, _) => {
+                                                                    ui.label(
+                                                                        RichText::new("处理中…")
+                                                                            .size(12.0)
+                                                                            .color(p.accent),
+                                                                    );
+                                                                }
+                                                                _ => {
+                                                                    ui.label(
+                                                                        RichText::new(human_size(
+                                                                            src_size,
+                                                                        ))
+                                                                        .size(12.0)
+                                                                        .color(p.text_dim),
+                                                                    );
+                                                                    if let Some((w, h)) = dims {
+                                                                        ui.label(
+                                                                            RichText::new(format!(
+                                                                                "· {w}×{h}"
+                                                                            ))
+                                                                            .size(12.0)
+                                                                            .color(
+                                                                                p.text_dim
+                                                                                    .gamma_multiply(0.8),
+                                                                            ),
+                                                                        );
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+                                                },
                                             );
-                                            },
-                                        );
                                         },
                                     );
-                                    // 徽章列放在文字列外面：它比三行文字矮，
-                                    // 不会再把这个行撑高
-
                                 });
 
-                            // 右侧两枚徽章直接用 painter 画：不参与布局，就不会把行撑高
+                            // 右侧状态圆点/进度圈/对勾（按设计稿）
                             {
-                                let bx = row_rect.right() - 8.0 - BADGE_COL;
-                                // 两枚徽章（21+3+21=45）整体在行高里居中
-                                let group_h = if ext.is_empty() { 21.0 } else { 45.0 };
-                                let mut by = row_rect.center().y - group_h * 0.5;
-                                if !ext.is_empty() {
-                                    let r = Rect::from_min_size(
-                                        Pos2::new(bx, by),
-                                        Vec2::new(BADGE_COL, 21.0),
-                                    );
-                                    let (ffg, fbg) = format_colors(&ext, p);
-                                    ui.painter().rect_filled(r, 10.5, fbg);
-                                    let face = egui::FontId::new(
-                                        crate::theme::quantize_size(11.0),
-                                        egui::FontFamily::Name("bookman".into()),
-                                    );
-                                    let g = ui
-                                        .painter()
-                                        .layout_no_wrap(ext.to_uppercase(), face, ffg);
-                                    ui.painter().galley(
-                                        Pos2::new(
-                                            r.center().x - g.size().x * 0.5,
-                                            r.center().y - g.size().y * 0.5,
-                                        ),
-                                        g,
-                                        ffg,
-                                    );
-                                    by += 25.0;
+                                let sc = Pos2::new(row_rect.right() - 20.0, row_rect.center().y);
+                                match status {
+                                    ItemStatus::Done => {
+                                        ui.painter()
+                                            .circle_filled(sc, 10.0, p.good.gamma_multiply(0.16));
+                                        Icon::Check.paint_centered(
+                                            ui.painter(),
+                                            sc,
+                                            12.0,
+                                            p.good,
+                                        );
+                                    }
+                                    ItemStatus::Working => {
+                                        let t = ui.input(|i| i.time) as f32;
+                                        let rot = t * 4.0;
+                                        let r = 8.5;
+                                        let pts: Vec<Pos2> = (0..=20)
+                                            .map(|k| {
+                                                let a = rot
+                                                    + (k as f32 / 20.0)
+                                                        * std::f32::consts::TAU
+                                                        * 0.72;
+                                                Pos2::new(sc.x + r * a.cos(), sc.y + r * a.sin())
+                                            })
+                                            .collect();
+                                        ui.painter().add(egui::Shape::line(
+                                            pts,
+                                            Stroke::new(2.2, p.accent),
+                                        ));
+                                    }
+                                    ItemStatus::Failed => {
+                                        ui.painter()
+                                            .circle_filled(sc, 10.0, p.bad.gamma_multiply(0.16));
+                                        Icon::Alert.paint_centered(
+                                            ui.painter(),
+                                            sc,
+                                            12.0,
+                                            p.bad,
+                                        );
+                                    }
+                                    ItemStatus::Skipped => {
+                                        ui.painter()
+                                            .circle_filled(sc, 10.0, p.warn.gamma_multiply(0.16));
+                                        Icon::Alert.paint_centered(
+                                            ui.painter(),
+                                            sc,
+                                            12.0,
+                                            p.warn,
+                                        );
+                                    }
+                                    ItemStatus::Pending => {
+                                        ui.painter()
+                                            .circle_stroke(sc, 8.5, Stroke::new(1.5, p.stroke));
+                                    }
                                 }
-                                let r2 = Rect::from_min_size(
-                                    Pos2::new(bx, by),
-                                    Vec2::new(BADGE_COL, 21.0),
-                                );
-                                ui.painter().rect_filled(r2, 10.5, st_bg);
-                                let g2 = ui.painter().layout_no_wrap(
-                                    status.label().to_owned(),
-                                    crate::theme::font(11.5),
-                                    st_fg,
-                                );
-                                ui.painter().galley(
-                                    Pos2::new(
-                                        r2.center().x - g2.size().x * 0.5,
-                                        r2.center().y - g2.size().y * 0.5,
-                                    ),
-                                    g2,
-                                    st_fg,
-                                );
                             }
 
-                            // 整行都是「选中这张」的操作：手型；勾选框那边会把它改回箭头。
-                            // 这里不再挂整行 tooltip——提示层盖到行上会和悬停互相抢，
-                            // 鼠标一动就闪
                             if row_resp.hovered() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
@@ -3739,67 +3919,142 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(16, 12)),
             )
             .show(ui, |ui| {
-                // 顶部信息条
-                ui.horizontal(|ui| {
-                    let (name, dims, fmt) = match self.items.get(self.selected) {
-                        Some(item) => (
-                            item.name.clone(),
-                            item.dims,
-                            item.path
-                                .as_ref()
-                                .and_then(|p| p.extension())
-                                .map(|e| e.to_string_lossy().to_uppercase())
-                                .unwrap_or_else(|| String::from("—")),
-                        ),
-                        None => (String::from("未选择图片"), None, String::from("—")),
-                    };
-
-                    ui.label(RichText::new(name).font(theme::bold_font(15.0)).color(p.text));
-                    if let Some((w, h)) = dims {
-                        chip_latin(ui, &format!("{}×{}", w, h), p.text_dim, p.input_bg);
+                // 空队列：中间大拖放区（点击选文件；整窗拖放仍然可用）
+                if self.items.is_empty() {
+                    let ctx = ui.ctx().clone();
+                    let avail = ui.available_size();
+                    let w = 380.0f32.min((avail.x - 24.0).max(200.0));
+                    let h = 190.0f32.min((avail.y - 24.0).max(120.0));
+                    let mut clicked = false;
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(((avail.y - h) * 0.5 - 8.0).max(0.0));
+                        clicked = drop_zone(ui, w, h, true, p).clicked();
+                    });
+                    if clicked {
+                        if let Some(files) = rfd::FileDialog::new()
+                            .add_filter(
+                                "图片",
+                                &["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "ico"],
+                            )
+                            .pick_files()
+                        {
+                            self.add_files(&ctx, files);
+                        }
                     }
-                    // 窄窗口下挤出空间给文件名和「分割 50%」，格式徽标就不画了
-                    if fmt != "—" && ui.available_width() > 300.0 {
-                        format_badge(ui, &fmt, p);
-                    }
+                    return;
+                }
 
-                    if !self.settings.wm_only {
+                let total = self.items.len();
+                let sel = self.selected.min(total.saturating_sub(1));
+                let (name, dims) = match self.items.get(sel) {
+                    Some(item) => (item.name.clone(), item.dims),
+                    None => (String::from("未选择图片"), None),
+                };
+
+                let mut nav: Option<usize> = None;
+                let mut toggle_full = false;
+
+                // 与 compare_view 一致的「适应窗口」比例，用来显示当前缩放百分比
+                let chart_h = 28.0;
+                let avail_w = ui.available_width();
+                let avail_h = (ui.available_height() - chart_h - 10.0).max(120.0);
+                let pct = match (self.preview_dims, self.zoom) {
+                    (Some((w, h)), z) if w > 0 && h > 0 => {
+                        let base = ((avail_w - 48.0) / w as f32).min((avail_h - 48.0) / h as f32);
+                        (base * z * 100.0).round().max(1.0)
+                    }
+                    _ => 0.0,
+                };
+
+                // 顶部工具条：‹ 文件 1/12 ›   ……   50% ⛶
+                ui.allocate_ui_with_layout(
+                    Vec2::new(avail_w, chart_h),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if icon_btn(ui, Icon::ChevronLeft, 26.0, false, p).clicked() {
+                            nav = Some(if sel == 0 { total - 1 } else { sel - 1 });
+                        }
+                        ui.label(
+                            RichText::new(name)
+                                .font(theme::bold_font(13.5))
+                                .color(p.text),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(format!("{} / {}", sel + 1, total))
+                                .size(12.0)
+                                .color(p.text_dim),
+                        );
+                        if icon_btn(ui, Icon::ChevronRight, 26.0, false, p).clicked() {
+                            nav = Some(if sel + 1 >= total { 0 } else { sel + 1 });
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            chip_latin(
+                            if icon_btn(
                                 ui,
-                                &format!("分割 {:.0}%", self.split * 100.0),
-                                p.text_dim,
-                                p.input_bg,
-                            );
+                                if self.preview_full {
+                                    Icon::Collapse
+                                } else {
+                                    Icon::Expand
+                                },
+                                26.0,
+                                self.preview_full,
+                                p,
+                            )
+                            .clicked()
+                            {
+                                toggle_full = true;
+                            }
+                            if pct > 0.0 {
+                                ui.label(
+                                    RichText::new(format!("{:.0}%", pct))
+                                        .size(12.0)
+                                        .color(p.text_dim),
+                                );
+                            }
                         });
-                    }
-                });
+                    },
+                );
+                ui.add_space(10.0);
 
-                ui.add_space(8.0);
-
-                let avail_h = (ui.available_height() - 40.0).max(120.0);
                 let tex = self.preview_tex.clone();
                 let out = self.out_tex.clone();
                 let dims = self.preview_dims;
+                let (src_size, out_size) = self
+                    .items
+                    .get(sel)
+                    .map(|i| (i.src_size, i.out_size))
+                    .unwrap_or((0, None));
+                let has_real_out = self
+                    .items
+                    .get(sel)
+                    .and_then(|i| i.out_path.as_ref())
+                    .is_some();
+                let wm_on = self.settings.wm_on || self.settings.wm_only;
+                let left_v = human_size(src_size);
+                let right: Option<(String, String, bool)> = if has_real_out {
+                    Some((
+                        String::from("压缩后"),
+                        out_size.map(human_size).unwrap_or_default(),
+                        true,
+                    ))
+                } else if wm_on {
+                    Some((String::from("水印预览"), String::new(), false))
+                } else {
+                    Some((String::from("未处理"), String::new(), false))
+                };
+
                 ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), avail_h),
+                    Vec2::new(avail_w, avail_h),
                     Layout::top_down(Align::Min),
                     |ui| {
                         let running_now = self.phase == Phase::Running;
                         let waiting_first = running_now && self.done_count() == 0;
-                        let wm_on = self.settings.wm_on || self.settings.wm_only;
-                        let has_real_out = self
-                            .items
-                            .get(self.selected)
-                            .and_then(|i| i.out_path.as_ref())
-                            .is_some();
-                        let out_tag = if has_real_out {
-                            "压缩后"
-                        } else if wm_on {
-                            "水印预览"
-                        } else {
-                            "未处理"
-                        };
+                        let lt: Option<(&str, &str)> = Some(("原始", left_v.as_str()));
+                        let rt: Option<(&str, &str)> = right
+                            .as_ref()
+                            .map(|(a, b, _)| (a.as_str(), b.as_str()));
+                        let good = right.as_ref().map(|(_, _, g)| *g).unwrap_or(false);
                         compare_view(
                             ui,
                             tex.as_ref(),
@@ -3811,106 +4066,24 @@ impl App {
                             self.settings.wm_only,
                             !running_now,
                             waiting_first,
-                            out_tag,
+                            lt,
+                            rt,
+                            good,
                             p,
                         );
                     },
                 );
 
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let (src, out_size, note, ms, q, quality, colors, is_png) =
-                        match self.items.get(self.selected) {
-                            Some(item) => (
-                                item.src_size,
-                                item.out_size,
-                                item.note.clone(),
-                                item.ms,
-                                item.status,
-                                item.quality,
-                                item.colors,
-                                item.out_path
-                                    .as_ref()
-                                    .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))),
-                            ),
-                            None => (0, None, None, None, ItemStatus::Pending, None, None, false),
-                        };
-                    ui.label(
-                        RichText::new(format!("原始 {}", human_size(src)))
-                            .size(13.0)
-                            .color(p.text_dim),
-                    );
-                    match out_size {
-                        Some(o) => {
-                            ui.label(RichText::new("·").size(13.0).color(p.text_dim));
-                            ui.label(
-                                RichText::new(format!("结果 {}", human_size(o)))
-                                    .size(13.0)
-                                    .color(p.good),
-                            );
-                            let ratio = 1.0 - o as f32 / src.max(1) as f32;
-                            let (fg, bg, label) = if o == src {
-                                (p.warn, p.warn.gamma_multiply(0.16), String::from("原样保留"))
-                            } else if ratio >= 0.0 {
-                                (p.good, p.good.gamma_multiply(0.16), ratio_text(ratio))
-                            } else {
-                                (p.warn, p.warn.gamma_multiply(0.16), ratio_text(ratio))
-                            };
-                            chip(ui, &label, fg, bg);
-                            if let Some(ms) = ms {
-                                ui.label(
-                                    RichText::new(format!("{} ms", ms))
-                                        .size(12.0)
-                                        .color(p.text_dim),
-                                );
-                            }
-                            match (colors, quality) {
-                                // 量化档报色数：截图请求 192 色最后可能只用 40 色，显示真实的那个
-                                (Some(n), _) => ui.label(
-                                    RichText::new(format!("{n} 色"))
-                                        .size(12.0)
-                                        .color(p.text_dim),
-                                ),
-                                (None, Some(100)) if is_png => ui.label(
-                                    RichText::new("无损").size(12.0).color(p.text_dim),
-                                ),
-                                (None, Some(q)) => ui.label(
-                                    RichText::new(format!("质量 {q}"))
-                                        .size(12.0)
-                                        .color(p.text_dim),
-                                ),
-                                (None, None) => ui.label(RichText::new("").size(12.0)),
-                            };
-                        }
-                        None => {
-                            let text = if q == ItemStatus::Working {
-                                "· 处理中…"
-                            } else {
-                                "· 尚未处理"
-                            };
-                            ui.label(RichText::new(text).size(13.0).color(p.text_dim));
-                        }
-                    }
-
-                    // 窄窗口下左侧指标已经把整行占满，右侧提示直接不画，避免两段文字叠在一起
-                    let wide_enough = ui.available_width() > 460.0;
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let hint = match note {
-                            Some(n) => n,
-                            None if wide_enough && !self.settings.wm_only => {
-                                String::from("拖动中间分割线对比压缩前后")
-                            }
-                            None => String::new(),
-                        };
-                        ui.label(
-                            RichText::new(hint)
-                                .size(13.0)
-                                .color(p.text_dim.gamma_multiply(0.85)),
-                        );
-                    });
-                });
+                if let Some(i) = nav {
+                    self.selected = i;
+                    self.auto_follow = false;
+                }
+                if toggle_full {
+                    self.preview_full = !self.preview_full;
+                }
             });
     }
+
 }
 
 impl eframe::App for App {
@@ -3997,11 +4170,20 @@ impl eframe::App for App {
             }
         }
 
+        // 预览全屏：只留标题栏 + 预览；Esc 退出
+        if self.preview_full
+            && (self.items.is_empty() || ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+        {
+            self.preview_full = false;
+        }
         self.titlebar(ui);
-        self.status_bar(ui);
-        self.queue_panel(ui);
-        self.settings_panel(ui);
+        if !self.preview_full {
+            self.status_bar(ui);
+            self.queue_panel(ui);
+            self.settings_panel(ui);
+        }
         self.preview_panel(ui);
+        self.queue_menu_popup(&ctx);
         self.preset_dialog(&ctx);
         self.reset_dialog(&ctx);
         self.settings_page(&ctx);

@@ -54,6 +54,16 @@ pub enum Icon {
     Sun,
     /// ☾ 深色
     Moon,
+    /// ‹ 上一张
+    ChevronLeft,
+    /// ↑ 上传（空状态拖放区）
+    Upload,
+    /// ⛶ 预览全屏
+    Expand,
+    /// ⛶ 退出全屏
+    Collapse,
+    /// 排序 + 筛选（左：向下箭头；右：几条横线）
+    SortFilter,
 }
 
 impl Icon {
@@ -284,6 +294,61 @@ impl Icon {
                     pts.push(at(bx + r * a.cos(), by + r * a.sin()));
                 }
                 painter.add(Shape::closed_line(pts, st));
+            }
+            Self::ChevronLeft => {
+                painter.add(Shape::line(
+                    vec![at(9.6, 4.6), at(6.1, 8.0), at(9.6, 11.4)],
+                    st,
+                ));
+            }
+            Self::Upload => {
+                // 上箭头 + 托盘
+                painter.add(Shape::line_segment([at(8.0, 10.4), at(8.0, 3.4)], st));
+                painter.add(Shape::line(
+                    vec![at(5.1, 6.3), at(8.0, 3.3), at(10.9, 6.3)],
+                    st,
+                ));
+                painter.add(Shape::line(
+                    vec![at(2.8, 10.4), at(2.8, 13.2), at(13.2, 13.2), at(13.2, 10.4)],
+                    st,
+                ));
+            }
+            Self::Expand => {
+                for (xs, ys) in [
+                    ([3.0, 3.0, 6.4], [6.4, 3.0, 3.0]),
+                    ([9.6, 13.0, 13.0], [3.0, 3.0, 6.4]),
+                    ([3.0, 3.0, 6.4], [9.6, 13.0, 13.0]),
+                    ([9.6, 13.0, 13.0], [13.0, 13.0, 9.6]),
+                ] {
+                    painter.add(Shape::line(
+                        vec![at(xs[0], ys[0]), at(xs[1], ys[1]), at(xs[2], ys[2])],
+                        st,
+                    ));
+                }
+            }
+            Self::Collapse => {
+                for (xs, ys) in [
+                    ([2.8, 6.3, 6.3], [6.4, 6.4, 3.0]),
+                    ([9.7, 9.7, 13.2], [3.0, 6.4, 6.4]),
+                    ([2.8, 6.3, 6.3], [9.6, 9.6, 13.0]),
+                    ([9.7, 9.7, 13.2], [13.0, 9.6, 9.6]),
+                ] {
+                    painter.add(Shape::line(
+                        vec![at(xs[0], ys[0]), at(xs[1], ys[1]), at(xs[2], ys[2])],
+                        st,
+                    ));
+                }
+            }
+            Self::SortFilter => {
+                // 左：向下箭头；右：三条由长到短的横线
+                painter.add(Shape::line_segment([at(4.2, 3.2), at(4.2, 11.2)], st));
+                painter.add(Shape::line(
+                    vec![at(2.2, 9.2), at(4.2, 12.4), at(6.2, 9.2)],
+                    st,
+                ));
+                for (y, x1) in [(4.2f32, 14.0f32), (8.0, 12.4), (11.8, 10.8)] {
+                    painter.add(Shape::line_segment([at(8.0, y), at(x1, y)], st));
+                }
             }
         }
     }

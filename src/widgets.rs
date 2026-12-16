@@ -924,8 +924,11 @@ pub fn compare_view(
     interactive: bool,
     // 处理中（还没出第一张结果）：整体压暗 + 转圈
     busy: bool,
-    // 右侧角标文案（压缩后 / 水印预览 / 未处理）
-    out_tag: &str,
+    // 左右角标（label, value）；None 表示不画
+    left_tag: Option<(&str, &str)>,
+    right_tag: Option<(&str, &str)>,
+    // 右侧角标用绿色强调（压缩后）
+    right_good: bool,
     p: Palette,
 ) -> Response {
     let avail = Vec2::new(
@@ -976,40 +979,64 @@ pub fn compare_view(
                 Color32::WHITE,
             );
 
-            // 角标：说明左右分别是什么
-            corner_tag(ui.painter(), img_rect, false, "原图");
-            corner_tag(ui.painter(), img_rect, true, out_tag);
-
-            // 分割线 + 手柄
-            let c = Pos2::new(x, img_rect.center().y);
-            // 线：白色主线 + 两侧深色描边，白底和深底都看得见
-            ui.painter()
-                .vline(x, img_rect.y_range(), Stroke::new(2.0, Color32::from_black_alpha(70)));
-            ui.painter()
-                .vline(x, img_rect.y_range(), Stroke::new(1.2, Color32::WHITE));
-
-            // 手柄：先画一圈外阴影（低透明度多层，自带羽化感），再白底 + 深色描边
-            for (r, a) in [(18.0, 12u8), (16.0, 20), (15.0, 34)] {
-                ui.painter()
-                    .circle_filled(c, r, Color32::from_black_alpha(a));
+            // 角标：原始 <体积> / 压缩后 <体积>（设计稿样式）
+            if let Some((l, v)) = left_tag {
+                corner_tag(
+                    ui.painter(),
+                    img_rect,
+                    false,
+                    l,
+                    v,
+                    p.text,
+                    p.text_dim,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 238),
+                );
             }
-            ui.painter().circle_filled(c, 14.0, Color32::WHITE);
-            // 主描边用深色而非浅灰：白底上也清楚
+            if let Some((l, v)) = right_tag {
+                if right_good {
+                    corner_tag(
+                        ui.painter(),
+                        img_rect,
+                        true,
+                        l,
+                        v,
+                        Color32::WHITE,
+                        Color32::from_white_alpha(235),
+                        p.good,
+                    );
+                } else {
+                    corner_tag(
+                        ui.painter(),
+                        img_rect,
+                        true,
+                        l,
+                        v,
+                        p.text,
+                        p.text_dim,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 238),
+                    );
+                }
+            }
+
+            // 分割线 + 手柄（按设计稿：细白线 + 白色圆盘 + 两个小尖括号）
+            let c = Pos2::new(x, img_rect.center().y);
             ui.painter()
-                .circle_stroke(c, 14.0, Stroke::new(1.6, Color32::from_black_alpha(150)));
+                .vline(x, img_rect.y_range(), Stroke::new(3.0, Color32::from_black_alpha(24)));
             ui.painter()
-                .circle_stroke(c, 12.6, Stroke::new(1.0, Color32::from_black_alpha(28)));
-            // 手柄上的左右箭头：深色实心三角，比细线看得清
-            let arrow = Color32::from_black_alpha(190);
+                .vline(x, img_rect.y_range(), Stroke::new(1.6, Color32::WHITE));
+
+            for (r, a) in [(19.0, 8u8), (17.5, 14), (16.5, 22)] {
+                ui.painter().circle_filled(c, r, Color32::from_black_alpha(a));
+            }
+            ui.painter().circle_filled(c, 15.0, Color32::WHITE);
+            ui.painter()
+                .circle_stroke(c, 15.0, Stroke::new(1.0, Color32::from_black_alpha(24)));
+            let arrow = Stroke::new(1.8, Color32::from_rgb(0x47, 0x55, 0x69));
             for dir in [-1.0f32, 1.0] {
-                let tip = Pos2::new(c.x + 7.0 * dir, c.y);
-                let back = Pos2::new(c.x + 2.0 * dir, c.y - 4.5);
-                let back2 = Pos2::new(c.x + 2.0 * dir, c.y + 4.5);
-                ui.painter().add(egui::Shape::convex_polygon(
-                    vec![tip, back, back2],
-                    arrow,
-                    Stroke::NONE,
-                ));
+                let tip = Pos2::new(c.x + 6.0 * dir, c.y);
+                let a1 = Pos2::new(c.x + 2.4 * dir, c.y - 4.6);
+                let a2 = Pos2::new(c.x + 2.4 * dir, c.y + 4.6);
+                ui.painter().add(egui::Shape::line(vec![a1, tip, a2], arrow));
             }
             } // end !single
 
@@ -1096,50 +1123,7 @@ pub fn compare_view(
                 p.text_dim,
             );
         }
-        _ => {
-            // 处理中（还没出第一张预览）不显示「拖进来」空提示，只留遮罩和转圈
-            if busy {
-                return resp;
-            }
-            // 空状态：提示框宽度跟着面板走，文字按实际行高排（窄窗口下不再重叠）
-            let box_w = (rect.width() - 32.0).clamp(180.0, 380.0);
-            let box_h = (rect.height() - 24.0).clamp(96.0, 150.0);
-            let hint = Rect::from_center_size(rect.center(), Vec2::new(box_w, box_h));
-            ui.painter().rect_stroke(
-                hint,
-                R_LG,
-                Stroke::new(1.0, p.stroke),
-                StrokeKind::Inside,
-            );
-            let text_w = (box_w - 32.0).max(120.0);
-            let l1 = ui.painter().layout(
-                String::from("把图片拖进来，或从左侧选择一项"),
-                theme::font(15.0),
-                p.text_dim,
-                text_w,
-            );
-            let l2 = ui.painter().layout(
-                String::from("支持 JPG / PNG / WebP / GIF / BMP / TIFF"),
-                theme::font(12.5),
-                p.text_dim.gamma_multiply(0.8),
-                text_w,
-            );
-            let gap = SP2;
-            let (h1, w1) = (l1.size().y, l1.size().x);
-            let (h2, w2) = (l2.size().y, l2.size().x);
-            let total = h1 + gap + h2;
-            let top = rect.center().y - total * 0.5;
-            ui.painter().galley(
-                Pos2::new(rect.center().x - w1 * 0.5, top),
-                l1,
-                p.text_dim,
-            );
-            ui.painter().galley(
-                Pos2::new(rect.center().x - w2 * 0.5, top + h1 + gap),
-                l2,
-                p.text_dim.gamma_multiply(0.8),
-            );
-        }
+        _ => {}
     }
 
     if busy {
@@ -1170,33 +1154,197 @@ pub fn compare_view(
         ui.ctx().request_repaint();
     }
 
-    // 预览区边框
-    ui.painter().rect_stroke(
-        rect,
-        RADIUS,
-        Stroke::new(1.0, p.stroke),
-        StrokeKind::Inside,
-    );
     resp
 }
 
-/// 图片顶角的半透明小标签
-fn corner_tag(painter: &egui::Painter, img_rect: Rect, right: bool, text: &str) {
-    let galley = painter.layout_no_wrap(
-        text.to_owned(),
-        theme::font(12.0),
-        Color32::WHITE,
-    );
-    let pad = Vec2::new(7.0, 3.0);
-    let size = galley.size() + pad * 2.0;
+/// 图片顶角的标签：浅色小字 label + 粗体 value（设计稿：原始 2.4 MB / 压缩后 610 KB）
+fn corner_tag(
+    painter: &egui::Painter,
+    img_rect: Rect,
+    right: bool,
+    label: &str,
+    value: &str,
+    fg: Color32,
+    label_fg: Color32,
+    bg: Color32,
+) {
+    let lg = painter.layout_no_wrap(label.to_owned(), theme::font(11.5), label_fg);
+    let vg = painter.layout_no_wrap(value.to_owned(), theme::bold_font(11.5), fg);
+    let pad = Vec2::new(10.0, 5.0);
+    let gap = 5.0;
+    let lw = lg.size().x;
+    let w = lw + if value.is_empty() { 0.0 } else { gap + vg.size().x };
+    let h = lg.size().y.max(vg.size().y);
+    let size = Vec2::new(w + pad.x * 2.0, h + pad.y * 2.0);
     let x = if right {
-        img_rect.right() - 8.0 - size.x
+        img_rect.right() - 10.0 - size.x
     } else {
-        img_rect.left() + 8.0
+        img_rect.left() + 10.0
     };
-    let rect = Rect::from_min_size(Pos2::new(x, img_rect.top() + 8.0), size);
-    painter.rect_filled(rect, 5.0, Color32::from_black_alpha(150));
-    painter.galley(rect.min + pad, galley, Color32::WHITE);
+    let rect = Rect::from_min_size(Pos2::new(x, img_rect.top() + 10.0), size);
+    painter.rect_filled(rect, size.y * 0.5, bg);
+    let ty = rect.center().y;
+    painter.galley(
+        Pos2::new(rect.left() + pad.x, ty - lg.size().y * 0.5),
+        lg,
+        label_fg,
+    );
+    if !value.is_empty() {
+        painter.galley(
+            Pos2::new(rect.left() + pad.x + lw + gap, ty - vg.size().y * 0.5),
+            vg,
+            fg,
+        );
+    }
+}
+
+/// 方形图标按钮（可带激活态）：预览工具条、队列工具栏用
+pub fn icon_btn(ui: &mut Ui, icon: Icon, size: f32, active: bool, p: Palette) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if resp.hovered() || active {
+        ui.painter().rect_filled(
+            rect,
+            6.0,
+            if active { p.active } else { p.hover },
+        );
+    }
+    let fg = if resp.hovered() || active {
+        p.text
+    } else {
+        p.text_dim
+    };
+    icon.paint_centered(ui.painter(), rect.center(), size * 0.55, fg);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// 小号幽灵按钮：队列栏顶部的「清空 / 反选 / 全选」
+pub fn ghost_button_small(ui: &mut Ui, label: &str, p: Palette) -> Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::font(12.0), p.text_dim);
+    let w = g.size().x + 14.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, p.hover);
+    }
+    let fg = if resp.hovered() { p.text } else { p.text_dim };
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::font(12.0), fg);
+    centered_text(ui, rect, &g, fg);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// 大拖放区（设计稿「拖入图片或文件夹 / 或点击选择文件」）
+pub fn drop_zone(ui: &mut Ui, width: f32, height: f32, with_formats: bool, p: Palette) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let hovered = resp.hovered();
+    let bg = if hovered { p.panel } else { p.input_bg };
+    ui.painter().rect_filled(rect, R_LG, bg);
+    ui.painter().rect_stroke(
+        rect,
+        R_LG,
+        Stroke::new(
+            1.0,
+            if hovered {
+                p.accent.gamma_multiply(0.55)
+            } else {
+                p.stroke
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let g1 = ui
+        .painter()
+        .layout_no_wrap(String::from("拖入图片或文件夹"), theme::bold_font(13.5), p.text);
+    let g2 = ui
+        .painter()
+        .layout_no_wrap(String::from("或点击选择文件"), theme::font(11.5), p.text_dim);
+    let g3 = if with_formats {
+        Some(ui.painter().layout_no_wrap(
+            String::from("支持 JPG / PNG / WebP / GIF / BMP / TIFF"),
+            theme::font(11.0),
+            p.text_dim.gamma_multiply(0.8),
+        ))
+    } else {
+        None
+    };
+    let icon_size = 22.0;
+    let gh1 = g1.size().y;
+    let gh2 = g2.size().y;
+    let gh3 = g3.as_ref().map(|g| g.size().y).unwrap_or(0.0);
+    let total = icon_size
+        + 8.0
+        + gh1
+        + 4.0
+        + gh2
+        + if g3.is_some() { 6.0 + gh3 } else { 0.0 };
+    let mut y = rect.center().y - total * 0.5;
+    Icon::Upload.paint_centered(
+        ui.painter(),
+        Pos2::new(rect.center().x, y + icon_size * 0.5),
+        icon_size,
+        p.accent,
+    );
+    y += icon_size + 8.0;
+    ui.painter().galley(
+        Pos2::new(rect.center().x - g1.size().x * 0.5, y),
+        g1,
+        p.text,
+    );
+    y += gh1 + 4.0;
+    ui.painter().galley(
+        Pos2::new(rect.center().x - g2.size().x * 0.5, y),
+        g2,
+        p.text_dim,
+    );
+    if let Some(g) = g3 {
+        let gw = g.size().x;
+        ui.painter().galley(
+            Pos2::new(rect.center().x - gw * 0.5, y + gh2 + 6.0),
+            g,
+            p.text_dim.gamma_multiply(0.8),
+        );
+    }
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// 菜单行（排序/筛选弹层用）：文字 + 可选对勾
+pub fn menu_row(ui: &mut Ui, label: &str, active: bool, p: Palette) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, p.hover);
+    }
+    let fg = if active { p.accent } else { p.text };
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::font(12.5), fg);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 8.0, rect.center().y - g.size().y * 0.5),
+        g,
+        fg,
+    );
+    if active {
+        Icon::Check.paint_centered(
+            ui.painter(),
+            Pos2::new(rect.right() - 14.0, rect.center().y),
+            11.0,
+            p.accent,
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
 }
 
 /// 队列行左侧的勾选框。
@@ -1205,11 +1353,12 @@ fn corner_tag(painter: &egui::Painter, img_rect: Rect, right: bool, text: &str) 
 /// `interact_size` 推出来的，在 68 高的行里会贴着顶边；这里固定在 18×18、
 /// 由外层 `horizontal` 垂直居中。
 pub fn check_box(ui: &mut Ui, checked: &mut bool, p: Palette) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+    // 小巧版：16px 命中区 / 14px 方框；未选中时只描淡边，悬停或选中才明显
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
     if resp.clicked() {
         *checked = !*checked;
     }
-    let r = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
+    let r = Rect::from_center_size(rect.center(), Vec2::splat(14.0));
     let bg = if *checked {
         p.accent
     } else if resp.hovered() {
@@ -1217,10 +1366,10 @@ pub fn check_box(ui: &mut Ui, checked: &mut bool, p: Palette) -> Response {
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(r, 4.0, bg);
+    ui.painter().rect_filled(r, 3.5, bg);
     ui.painter().rect_stroke(
         r,
-        4.0,
+        3.5,
         Stroke::new(
             1.0,
             if *checked {
@@ -1228,7 +1377,7 @@ pub fn check_box(ui: &mut Ui, checked: &mut bool, p: Palette) -> Response {
             } else if resp.hovered() {
                 p.text_dim
             } else {
-                p.stroke
+                p.stroke.gamma_multiply(0.8)
             },
         ),
         StrokeKind::Inside,
@@ -1237,11 +1386,11 @@ pub fn check_box(ui: &mut Ui, checked: &mut bool, p: Palette) -> Response {
         let c = r.center();
         ui.painter().add(egui::Shape::line(
             vec![
-                Pos2::new(c.x - 3.4, c.y + 0.2),
-                Pos2::new(c.x - 1.0, c.y + 2.8),
-                Pos2::new(c.x + 3.6, c.y - 3.0),
+                Pos2::new(c.x - 3.0, c.y + 0.2),
+                Pos2::new(c.x - 0.9, c.y + 2.5),
+                Pos2::new(c.x + 3.2, c.y - 2.7),
             ],
-            Stroke::new(1.8, Color32::WHITE),
+            Stroke::new(1.6, Color32::WHITE),
         ));
     }
     // 勾选框保持箭头：整行是手型，指到勾选框上变回箭头，
