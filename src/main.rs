@@ -176,6 +176,7 @@ fn window_icon() -> egui::IconData {
 enum Phase {
     Idle,
     Running,
+    Paused,
     Done,
 }
 
@@ -794,11 +795,40 @@ impl App {
         self.pool = Some(Pool::spawn(jobs, workers, ctx.clone()));
     }
 
-    fn stop(&mut self) {
+    fn pause_run(&mut self) {
         if let Some(pool) = self.pool.as_ref() {
+            pool.pause(true);
+        }
+        if self.phase == Phase::Running {
+            self.phase = Phase::Paused;
+            self.toast = String::from("已暂停：点「继续」或按空格恢复");
+            self.save_session();
+        }
+    }
+
+    fn resume_run(&mut self) {
+        if let Some(pool) = self.pool.as_ref() {
+            pool.pause(false);
+        }
+        if self.phase == Phase::Paused {
+            self.phase = Phase::Running;
+            self.toast = String::from("继续处理…");
+        }
+    }
+
+    /// 停止整批：取消队列里还没开工的任务，正在做的那张随线程自然收尾
+    fn stop(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            pool.pause(false);
             pool.cancel();
         }
-        self.toast = String::from("已请求停止，正在收尾…");
+        if matches!(self.phase, Phase::Running | Phase::Paused) {
+            self.phase = Phase::Idle;
+        }
+        self.progress = self.done_count() as f32 / self.checked_count().max(1) as f32;
+        self.shown_progress = self.progress;
+        self.started_at = None;
+        self.toast = String::from("已停止");
         self.save_session();
     }
 
@@ -857,53 +887,6 @@ impl App {
                 ));
             }
         }
-    }
-
-    /// 预计总输出（只算选中的）：(原始合计, 预计输出合计)。估不出来给 None
-    fn estimate_output(&self) -> (u64, Option<u64>) {
-        let s = &self.settings;
-        let mut src = 0u64;
-        let mut done_src = 0u64;
-        let mut done_out = 0u64;
-        let mut rem_src = 0u64;
-        let mut rem: Vec<u64> = Vec::new();
-        for it in self.items.iter().filter(|i| i.checked) {
-            src += it.src_size;
-            match it.status {
-                ItemStatus::Done => {
-                    if let Some(o) = it.out_size {
-                        done_src += it.src_size;
-                        done_out += o;
-                        continue;
-                    }
-                }
-                _ => {}
-            }
-            if matches!(it.status, ItemStatus::Skipped) {
-                if let Some(o) = it.out_size {
-                    done_src += it.src_size;
-                    done_out += o;
-                    continue;
-                }
-            }
-            rem_src += it.src_size;
-            rem.push(it.src_size);
-        }
-        let out = if rem_src == 0 {
-            Some(done_out)
-        } else if s.wm_only {
-            // 只加水印 ≈ 原始大小
-            Some(done_out + rem_src)
-        } else if s.mode == CompressMode::TargetSize {
-            let cap = s.target_kb as u64 * 1024;
-            Some(done_out + rem.iter().map(|&v| v.min(cap)).sum::<u64>())
-        } else if done_src > 0 {
-            let ratio = done_out as f32 / done_src as f32;
-            Some(done_out + (rem_src as f32 * ratio) as u64)
-        } else {
-            None
-        };
-        (src, out)
     }
 
     /// 队列里的格式分类（JPG/JPEG 合并、TIF/TIFF 合并）
@@ -1021,7 +1004,7 @@ impl App {
                     })
                     .show(ui, |ui| {
                         ui.set_width(188.0);
-                        ui.label(RichText::new("排序").size(11.0).color(p.text_dim));
+                        ui.label(RichText::new("排序").size(12.0).color(p.text_dim));
                         ui.add_space(2.0);
                         for key in SortKey::ALL {
                             let r = menu_row(ui, key.label(), cur_sort == key, p);
@@ -1034,7 +1017,7 @@ impl App {
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new("按格式筛选（自动勾选并取消其它）")
-                                .size(11.0)
+                                .size(12.0)
                                 .color(p.text_dim),
                         );
                         ui.add_space(2.0);
@@ -1448,9 +1431,16 @@ impl App {
         let src = self.total_src();
         let out = self.total_out();
         let has_out = out > 0;
-        let saved = src.saturating_sub(out);
-        let ratio = if has_out {
-            1.0 - out as f32 / src.max(1) as f32
+        // 节省只按「已经处理完的」算：处理中拿全队列原始大小去除已完成的输出会显示成 -98%
+        let done_src: u64 = self
+            .items
+            .iter()
+            .filter(|i| i.checked && matches!(i.status, ItemStatus::Done | ItemStatus::Skipped))
+            .map(|i| i.src_size)
+            .sum();
+        let saved = done_src.saturating_sub(out);
+        let ratio = if has_out && done_src > 0 {
+            1.0 - out as f32 / done_src as f32
         } else {
             0.0
         };
@@ -1458,9 +1448,33 @@ impl App {
         let wm_bad = self.wm_problem();
         let can = checked > 0 && wm_bad.is_none();
         let running = self.phase == Phase::Running;
-        let restart = !running && (self.phase == Phase::Done || has_out);
+        let paused = self.phase == Phase::Paused;
+        let busy = running || paused;
+        let restart = !busy && (self.phase == Phase::Done || has_out);
         let shown = self.shown_progress;
         let pct = format!("{:.0}%", shown * 100.0);
+
+        // 预计剩余时间：按已处理速度粗估（暂停时不算）
+        let eta_text = if busy {
+            self.pool.as_ref().and_then(|pool| {
+                let el = self.started_at?.elapsed().as_secs_f32();
+                let proc = pool.processed as f32;
+                if proc >= 1.0 && pool.total > 0 && (pool.processed < pool.total) {
+                    let remain = el / proc * (pool.total - pool.processed) as f32;
+                    let m = (remain / 60.0).floor() as u32;
+                    let s = (remain % 60.0).round() as u32;
+                    Some(if m > 0 {
+                        format!("剩余约 {m} 分 {s} 秒")
+                    } else {
+                        format!("剩余约 {s} 秒")
+                    })
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
 
         let saved_s = if has_out {
             human_size(saved)
@@ -1477,14 +1491,18 @@ impl App {
         let cnt_s = format!("{done} / {checked}");
         let dim_text = p.text_dim;
 
-        let (mut start, mut stop, mut open_out) = (false, false, false);
+        let mut do_start = false;
+        let mut do_pause = false;
+        let mut do_resume = false;
+        let mut do_stop = false;
+        let mut open_out = false;
 
         egui::Panel::bottom("status")
             .exact_size(64.0)
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
             )
             .show(ui, |ui| {
                 // 顶部一道分隔线：状态栏和上面的内容不能糊成一片
@@ -1521,8 +1539,20 @@ impl App {
                     stat(ui, "完成", &cnt_s, None, p.text, p);
                     vsep(ui, p);
 
-                    // ---- 中：贯穿式进度胶囊（占满剩下的宽度）----
-                    let buttons_w = if has_out { 140.0 + 8.0 } else { 0.0 } + 138.0 + 14.0;
+                    // ---- 右：主按钮（最右，紧贴参数面板）+ 次按钮 ----
+                    const PRIMARY_W: f32 = 148.0;
+                    let (sec_label, sec_icon, sec_w) = if busy {
+                        ("停止", Icon::Stop, 112.0f32)
+                    } else if has_out {
+                        ("打开输出目录", Icon::Folder, 140.0f32)
+                    } else {
+                        ("", Icon::Stop, 0.0f32)
+                    };
+                    let buttons_w = PRIMARY_W
+                        + if sec_w > 0.0 { 8.0 + sec_w } else { 0.0 }
+                        + 12.0;
+
+                    // ---- 中：进度（占满剩余宽度）----
                     let bar_w = (ui.available_width() - buttons_w).max(110.0);
                     ui.allocate_ui_with_layout(
                         Vec2::new(bar_w, 44.0),
@@ -1533,22 +1563,33 @@ impl App {
                                 ui.label(RichText::new("进度").size(12.0).color(p.text_dim));
                                 ui.label(
                                     RichText::new(&pct)
-                                        .font(theme::bold_font(12.0))
+                                        .font(theme::bold_font(13.0))
                                         .color(p.accent),
                                 );
+                                if paused {
+                                    ui.label(RichText::new("已暂停").size(12.0).color(p.warn));
+                                } else if running {
+                                    if let Some(eta) = eta_text.as_deref() {
+                                        ui.label(
+                                            RichText::new(eta).size(12.0).color(p.text_dim),
+                                        );
+                                    }
+                                }
                             });
                             ui.add_space(4.0);
                             progress_capsule(ui, shown, p);
                         },
                     );
 
-                    // ---- 右：打开输出目录 + 主按钮 ----
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let wm = self.settings.wm_on || self.settings.wm_only;
                         let only_wm = self.settings.wm_only;
+                        // 主按钮四态同位置同宽度：开始 → 暂停 → 继续 → 重新…
                         let (label, icon) = if running {
-                            ("停止", Some(Icon::Stop))
+                            ("暂停", Some(Icon::Pause))
+                        } else if paused {
+                            ("继续", Some(Icon::Play))
                         } else if restart {
                             (
                                 if only_wm {
@@ -1558,7 +1599,7 @@ impl App {
                                 } else {
                                     "重新压缩"
                                 },
-                                Some(Icon::Play),
+                                Some(Icon::Restart),
                             )
                         } else if only_wm {
                             ("开始加水印", Some(Icon::Play))
@@ -1567,12 +1608,14 @@ impl App {
                         } else {
                             ("开始压缩", Some(Icon::Play))
                         };
-                        let enabled = if running { true } else { can };
-                        if primary_button_icon(ui, label, icon, 138.0, p, enabled).clicked() {
+                        let enabled = if busy { true } else { can };
+                        if primary_button_icon(ui, label, icon, PRIMARY_W, p, enabled).clicked() {
                             if running {
-                                stop = true;
+                                do_pause = true;
+                            } else if paused {
+                                do_resume = true;
                             } else if can {
-                                start = true;
+                                do_start = true;
                             } else if let Some(msg) = wm_bad.clone() {
                                 bad_click_msg = Some(msg);
                             } else {
@@ -1580,30 +1623,39 @@ impl App {
                                     Some(String::from("队列里没有可处理的图片"));
                             }
                         }
-                        if has_out
-                            && outline_button(ui, "打开输出目录", Some(Icon::Folder), 140.0, p)
-                                .clicked()
+                        if sec_w > 0.0
+                            && outline_button(ui, sec_label, Some(sec_icon), sec_w, p).clicked()
                         {
-                            open_out = true;
+                            if busy {
+                                do_stop = true;
+                            } else {
+                                open_out = true;
+                            }
                         }
                     });
                 });
             });
 
-        if stop {
-            self.stop();
+        if do_pause {
+            self.pause_run();
         }
-        if start {
+        if do_resume {
+            self.resume_run();
+        }
+        if do_start {
             self.start(&ctx);
+        }
+        if do_stop {
+            self.stop();
         }
         if open_out {
             self.open_output_dir();
         }
         if let Some(msg) = bad_click_msg {
             self.toast = msg;
-            // 空水印：顺手跳到水印页，红字就在眼前
+            // 水印有问题：把水印卡片展开，提示就在眼前
             if self.wm_problem().is_some() {
-                self.right_tab = 1;
+                self.wm_open = true;
             }
         }
     }
@@ -1966,7 +2018,7 @@ impl App {
         let p = self.palette();
         // 队列 22%（300~460），预览自适应，参数 24%
         let win_w = ui.max_rect().width();
-        let queue_w = (win_w * 0.22).clamp(300.0, 460.0);
+        let queue_w = (win_w * 0.22).clamp(300.0, 400.0);
         egui::Panel::left("queue")
             .resizable(false)
             .exact_size(queue_w)
@@ -1988,7 +2040,7 @@ impl App {
                         let btn_w = ((ui.available_width() - BTN_GAP) / 2.0).max(90.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = BTN_GAP;
-                            if add_button(ui, "添加图片", btn_w, p).clicked() {
+                            if add_button_plain(ui, "添加图片", btn_w, p).clicked() {
                                 if let Some(files) = rfd::FileDialog::new()
                                     .add_filter(
                                         "图片",
@@ -2021,7 +2073,7 @@ impl App {
                                         self.checked_count(),
                                         self.items.len()
                                     ))
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(p.text_dim),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2067,7 +2119,7 @@ impl App {
                         ui.label(
                             RichText::new("把图片或整个文件夹拖进窗口")
                                 .size(13.0)
-                                .color(p.text_dim.gamma_multiply(0.8)),
+                                .color(p.text_dim),
                         );
                     });
                     return;
@@ -2201,7 +2253,7 @@ impl App {
                                                             ui.add(
                                                                 egui::Label::new(
                                                                     RichText::new(name.clone())
-                                                                        .size(13.5)
+                                                                        .size(14.0)
                                                                         .color(p.text),
                                                                 )
                                                                 .truncate(),
@@ -2221,8 +2273,7 @@ impl App {
                                                                         RichText::new(dir.clone())
                                                                             .size(12.0)
                                                                             .color(
-                                                                                p.text_dim
-                                                                                    .gamma_multiply(0.8),
+                                                                                p.text_dim,
                                                                             ),
                                                                     )
                                                                     .truncate(),
@@ -2265,7 +2316,7 @@ impl App {
                                                                             human_size(src_size),
                                                                             human_size(o)
                                                                         ))
-                                                                        .font(theme::bold_font(12.5))
+                                                                        .font(theme::bold_font(13.0))
                                                                         .color(p.text),
                                                                     );
                                                                     if show_ratio {
@@ -2322,8 +2373,7 @@ impl App {
                                                                             ))
                                                                             .size(12.0)
                                                                             .color(
-                                                                                p.text_dim
-                                                                                    .gamma_multiply(0.8),
+                                                                                p.text_dim,
                                                                             ),
                                                                         );
                                                                     }
@@ -2414,10 +2464,8 @@ impl App {
 
     fn settings_panel(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
-        // 预计总输出要在把 settings 取走之前算
-        let (est_src, est_out) = self.estimate_output();
         let mut s = std::mem::take(&mut self.settings);
-        let running = self.phase == Phase::Running;
+        let running = matches!(self.phase, Phase::Running | Phase::Paused);
 
         // 面板里不直接改 self，先把动作攒起来，等 settings 放回去再执行
         let mut picked_preset: Option<(String, Profile)> = None;
@@ -2425,19 +2473,23 @@ impl App {
         let mut delete_preset: Option<String> = None;
         let mut reset_defaults = false;
 
-        // 参数栏 24%（300~420），窗口变窄时优先让预览区保住宽度
+        // 参数栏 25%（最小 300、最大 420），窗口变窄时优先让预览区保住宽度
         let win_w = ui.max_rect().width();
-        let settings_w = (win_w * 0.24).clamp(300.0, 420.0);
+        let settings_w = (win_w * 0.25).clamp(300.0, 420.0);
         egui::Panel::right("settings")
             .resizable(false)
             .exact_size(settings_w)
             .frame(
                 egui::Frame::new()
                     .fill(p.bg)
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
+                    // 外框不留边距：滚动条贴在窗口最右边；内边距放到内容里
+                    .inner_margin(egui::Margin::symmetric(0, 0)),
             )
             .show(ui, |ui| {
-                // ---- 顶部标题：参数方案 + 恢复默认 ----
+                // ---- 顶部标题：参数方案 + 恢复默认（左右 12 内边距）----
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(12, 0))
+                    .show(ui, |ui| {
                 ui.add_space(12.0);
                 ui.allocate_ui_with_layout(
                     Vec2::new(ui.available_width(), 32.0),
@@ -2456,54 +2508,6 @@ impl App {
                     },
                 );
                 ui.add_space(8.0);
-
-                // ---- 固定底栏：预计总输出 ----
-                egui::Panel::bottom("settings-est")
-                    .resizable(false)
-                    .exact_size(58.0)
-                    .frame(egui::Frame::new().fill(p.bg))
-                    .show_inside(ui, |ui| {
-                        let r = ui.max_rect();
-                        ui.painter().hline(
-                            r.left()..=r.right(),
-                            r.top(),
-                            Stroke::new(1.0, p.stroke),
-                        );
-                        ui.add_space(9.0);
-                        let (text, pct) = match est_out {
-                            Some(out2) if est_src > 0 => {
-                                let saved = est_src.saturating_sub(out2);
-                                let pct = if est_src > 0 {
-                                    (saved as f32 / est_src as f32 * 100.0).round()
-                                } else {
-                                    0.0
-                                };
-                                (
-                                    format!("{} · 节省 {}", human_size(out2), human_size(saved)),
-                                    Some(pct),
-                                )
-                            }
-                            _ => (String::from("—"), None),
-                        };
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new("预计总输出").size(11.0).color(p.text_dim));
-                                ui.label(
-                                    RichText::new(text)
-                                        .font(theme::bold_font(12.5))
-                                        .color(p.text),
-                                );
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if let Some(pct) = pct {
-                                    ui.label(
-                                        RichText::new(format!("{:.0}%", pct))
-                                            .font(theme::bold_font(12.5))
-                                            .color(p.good),
-                                    );
-                                }
-                            });
-                        });
                     });
 
                 // 只有用户自己在滚/在拖时才记录位置：否则内容变矮时 egui 把
@@ -2519,9 +2523,11 @@ impl App {
                     // 钉住滚动位置：开关展开让内容变高时，视口不跟着位移
                     .vertical_scroll_offset(self.panel_scroll)
                     .show(ui, |ui| {
-                        // 滚动条常驻后内容右侧要留一点白，否则控件贴着滚动条
-                        ui.set_max_width((ui.available_width() - 12.0).max(120.0));
-                        ui.add_space(8.0);
+                        // 内容左右各留 12；滚动条在滚动区最右缘（即窗口右边）
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(12, 0))
+                            .show(ui, |ui| {
+                        ui.add_space(12.0);
 
                         // ===================== 压缩 =====================
                         let png_out = s.format == OutFormat::Png;
@@ -2555,7 +2561,8 @@ impl App {
                             };
                             card_header(
                                 ui,
-                                Icon::Sliders,
+                                Icon::Corners,
+                                if s.wm_only { p.text_dim } else { p.accent },
                                 "压缩",
                                 &comp_summary,
                                 Some(&mut comp_on),
@@ -2720,7 +2727,7 @@ impl App {
                         });
                         ui.label(
                             RichText::new("先压进预算（PNG 先量化、其它先调质量），装不下才缩长宽")
-                                .size(11.0)
+                                .size(12.0)
                                 .color(p.text_dim),
                         );
                     }
@@ -2747,7 +2754,7 @@ impl App {
                                 });
                             }
                         });
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
 
                         // ===================== 尺寸调整 =====================
                         let resize_summary = if !s.resize_on {
@@ -2770,6 +2777,7 @@ impl App {
                             card_header(
                                 ui,
                                 Icon::Resize,
+                                if s.resize_on { p.accent } else { p.text_dim },
                                 "尺寸调整",
                                 &resize_summary,
                                 None,
@@ -2959,7 +2967,7 @@ impl App {
                                             "{}×{} → {}×{}",
                                             w, h, d.w, d.h
                                         ))
-                                        .size(11.0)
+                                        .size(12.0)
                                         .color(p.text_dim),
                                     );
                                 }
@@ -2968,7 +2976,7 @@ impl App {
                                     if d.kept_original {
                                         line.push_str("（原图更小，保持原样）");
                                     }
-                                    ui.label(RichText::new(line).size(11.0).color(p.text_dim));
+                                    ui.label(RichText::new(line).size(12.0).color(p.text_dim));
                                 }
                                 None => {}
                             },
@@ -2984,13 +2992,13 @@ impl App {
                             if kept > 0 {
                                 line.push_str(&format!("，{} 张保持原样", kept));
                             }
-                            ui.label(RichText::new(line).size(11.0).color(p.text_dim));
+                            ui.label(RichText::new(line).size(12.0).color(p.text_dim));
                         }
                     }
 
                             }
                         });
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
 
                         // ===================== 水印 =====================
                         let wm_pos_txt = [
@@ -3019,6 +3027,7 @@ impl App {
                             card_header(
                                 ui,
                                 Icon::Droplet,
+                                if s.wm_on { p.accent } else { p.text_dim },
                                 "水印",
                                 &wm_summary,
                                 Some(&mut s.wm_on),
@@ -3070,7 +3079,7 @@ impl App {
                                 if text_bad {
                                     ui.label(
                                         RichText::new("水印文字不能为空（可用 {name} {date}）")
-                                            .size(11.5)
+                                            .size(12.0)
                                             .color(p.bad),
                                     );
                                 }
@@ -3157,13 +3166,13 @@ impl App {
                                 if path_bad {
                                     ui.label(
                                         RichText::new("还没选择水印图片")
-                                            .size(11.5)
+                                            .size(12.0)
                                             .color(p.bad),
                                     );
                                 } else if path_missing {
                                     ui.label(
                                         RichText::new("水印图片不存在或无法读取，请重新选择")
-                                            .size(11.5)
+                                            .size(12.0)
                                             .color(p.bad),
                                     );
                                 }
@@ -3242,7 +3251,7 @@ impl App {
                                 s.suffix = String::from(want);
                             }
                         }
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
 
                         // ===================== 输出 =====================
                         let same_dir = s.out_dir.trim().is_empty()
@@ -3269,6 +3278,7 @@ impl App {
                             card_header(
                                 ui,
                                 Icon::Folder,
+                                p.text_dim,
                                 "输出",
                                 &out_summary,
                                 None,
@@ -3403,7 +3413,7 @@ impl App {
                     {
                         let sample = sample_name(&s, self.items.get(self.selected));
                         let shown = elide_name(&sample, 34);
-                        let col = p.text_dim.gamma_multiply(0.8);
+                        let col = p.text_dim;
                         let g1 = ui
                             .painter()
                             .layout_no_wrap(String::from("例："), theme::font(12.0), col);
@@ -3461,13 +3471,14 @@ impl App {
 
                             }
                         });
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
 
                         // ===================== 其他 =====================
                         card(ui, p, |ui| {
                             card_header(
                                 ui,
                                 Icon::Settings,
+                                p.text_dim,
                                 "其他",
                                 "",
                                 None,
@@ -3491,6 +3502,7 @@ impl App {
                         });
 
                         ui.add_space(16.0);
+                            });
                     });
                 // 用户滚动后把新位置记下来，下一帧继续钉住
                 if user_scrolling {
@@ -3741,7 +3753,7 @@ impl App {
         ui.label(
             RichText::new("当前参数与外观都记在这里")
                 .size(12.0)
-                .color(p.text_dim.gamma_multiply(0.75)),
+                .color(p.text_dim),
         );
 
         ui.add_space(10.0);
@@ -3958,8 +3970,8 @@ impl App {
                 if self.items.is_empty() {
                     let ctx = ui.ctx().clone();
                     let avail = ui.available_size();
-                    let w = 380.0f32.min((avail.x - 24.0).max(200.0));
-                    let h = 190.0f32.min((avail.y - 24.0).max(120.0));
+                    let w = 440.0f32.min((avail.x - 32.0).max(220.0));
+                    let h = 244.0f32.min((avail.y - 32.0).max(150.0));
                     let mut clicked = false;
                     ui.vertical_centered(|ui| {
                         ui.add_space(((avail.y - h) * 0.5 - 8.0).max(0.0));
@@ -4023,7 +4035,7 @@ impl App {
                         }
                         ui.label(
                             RichText::new(name)
-                                .font(theme::bold_font(13.5))
+                                .font(theme::bold_font(14.0))
                                 .color(p.text),
                         );
                         ui.add_space(2.0);
@@ -4094,7 +4106,7 @@ impl App {
                     Vec2::new(avail_w, avail_h),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        let running_now = self.phase == Phase::Running;
+                        let running_now = matches!(self.phase, Phase::Running | Phase::Paused);
                         let waiting_first = running_now && self.done_count() == 0;
                         let lt: Option<(&str, &str)> = Some(("原始", left_v.as_str()));
                         let rt: Option<(&str, &str)> = right
@@ -4199,6 +4211,27 @@ impl eframe::App for App {
         if self.auto_start && self.phase == Phase::Idle && self.checked_count() > 0 {
             self.auto_start = false;
             self.start(&ctx);
+        }
+
+        // 空格：开始 / 暂停 / 继续（焦点不在输入框、没有弹层时）
+        if ctx.input(|i| i.key_pressed(egui::Key::Space))
+            && !ctx.egui_wants_keyboard_input()
+            && !self.settings_open
+            && !self.about_open
+            && !self.picker_open
+            && !self.reset_dialog_open
+            && !self.queue_menu_open
+            && self.save_dialog.is_none()
+        {
+            match self.phase {
+                Phase::Running => self.pause_run(),
+                Phase::Paused => self.resume_run(),
+                _ => {
+                    if self.checked_count() > 0 {
+                        self.start(&ctx);
+                    }
+                }
+            }
         }
 
         self.poll_pool(&ctx);

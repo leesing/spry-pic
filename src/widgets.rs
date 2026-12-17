@@ -178,44 +178,61 @@ pub fn outline_button(
 /// 加号用矢量图标而不是并进文字（"+ 加片"）：加号在字体里的粗细和位置
 /// 跟字号走，和旁边两个按钮的图标对不齐。
 pub fn add_button(ui: &mut Ui, label: &str, width: f32, p: Palette) -> Response {
-    add_button_icon(ui, label, Icon::Plus, width, p)
+    add_button_core(ui, label, Icon::Plus, width, p, true)
 }
 
-/// 带自定义图标的添加按钮（添加文件夹用 📁 线稿图标）
+/// 白底添加按钮（深色主题下是深色底）：队列里的次要添加动作
+pub fn add_button_plain(ui: &mut Ui, label: &str, width: f32, p: Palette) -> Response {
+    add_button_core(ui, label, Icon::Plus, width, p, false)
+}
+
+/// 带自定义图标的添加按钮（添加文件夹用文件夹线稿图标）
 pub fn add_button_icon(ui: &mut Ui, label: &str, icon: Icon, width: f32, p: Palette) -> Response {
+    add_button_core(ui, label, icon, width, p, true)
+}
+
+fn add_button_core(
+    ui: &mut Ui,
+    label: &str,
+    icon: Icon,
+    width: f32,
+    p: Palette,
+    accent_style: bool,
+) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, H_CONTROL), Sense::click());
-    let bg = if resp.is_pointer_button_down_on() {
-        p.accent.gamma_multiply(0.28)
-    } else if resp.hovered() {
-        p.accent.gamma_multiply(0.2)
+    let (bg, border, fg) = if accent_style {
+        let bg = if resp.is_pointer_button_down_on() {
+            p.accent.gamma_multiply(0.28)
+        } else if resp.hovered() {
+            p.accent.gamma_multiply(0.2)
+        } else {
+            p.accent.gamma_multiply(0.11)
+        };
+        (bg, p.accent.gamma_multiply(0.4), p.accent)
     } else {
-        p.accent.gamma_multiply(0.11)
+        let bg = if resp.is_pointer_button_down_on() {
+            p.active
+        } else if resp.hovered() {
+            p.hover
+        } else {
+            p.panel
+        };
+        let border = if resp.hovered() {
+            p.accent.gamma_multiply(0.45)
+        } else {
+            p.stroke
+        };
+        (bg, border, p.text)
     };
     ui.painter().rect_filled(rect, RADIUS, bg);
-    ui.painter().rect_stroke(
-        rect,
-        RADIUS,
-        Stroke::new(1.0, p.accent.gamma_multiply(0.4)),
-        StrokeKind::Inside,
-    );
+    ui.painter()
+        .rect_stroke(rect, RADIUS, Stroke::new(1.0, border), StrokeKind::Inside);
 
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), theme::bold_font(14.0), p.accent);
-    // 文字整体上移 1px：36 高的按钮里字形盒的下沿偏低（中文字形没有下伸部，
-    // 按盒子居中就会看着往下坐），提一点视觉上才在正中
-    // 加号的光学中心比文字高，往下压 2px 才和文字在一条线
-    icon_text_off(
-        ui,
-        rect,
-        Some(icon),
-        &galley,
-        13.0,
-        6.0,
-        p.accent,
-        -1.0,
-        if icon == Icon::Plus { 2.0 } else { 0.0 },
-    );
+        .layout_no_wrap(label.to_owned(), theme::bold_font(14.0), fg);
+    // 文字整体上移 1px；图标下移 2px 让光学中心对齐文字
+    icon_text_off(ui, rect, Some(icon), &galley, 13.0, 6.0, fg, -1.0, 2.0);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -271,7 +288,7 @@ pub fn chip(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
 /// 之前按 6px 圆角画，在一行里和胶囊按钮并排就像两个时代的东西。
 pub fn badge(ui: &mut Ui, icon: Option<Icon>, text: &str, fg: Color32, bg: Color32) -> Response {
     // 格式徽标固定用内嵌的 Bookman Old Style Bold，和界面字体设置无关
-    let face = egui::FontId::new(theme::quantize_size(12.5), egui::FontFamily::Name("bookman".into()));
+    let face = egui::FontId::new(theme::quantize_size(13.0), egui::FontFamily::Name("bookman".into()));
     let galley = ui.painter().layout_no_wrap(text.to_owned(), face, fg);
     let icon_w = if icon.is_some() { 12.0 + 4.0 } else { 0.0 };
     let size = Vec2::new(galley.size().x + icon_w + 18.0, 22.0);
@@ -327,7 +344,7 @@ pub fn line_edit(text: &mut String, width: f32) -> egui::TextEdit<'_> {
 pub fn tab_button(ui: &mut Ui, label: &str, active: bool, p: Palette) -> Response {
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), crate::theme::bold_font(14.5), if active { p.text } else { p.text_dim });
+        .layout_no_wrap(label.to_owned(), crate::theme::bold_font(14.0), if active { p.text } else { p.text_dim });
     let w = galley.size().x + 28.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 38.0), Sense::click());
     let fg = if active { p.text } else if resp.hovered() { p.text } else { p.text_dim };
@@ -412,7 +429,7 @@ pub fn badge_sized(
 pub fn format_badge_sized(ui: &mut Ui, ext: &str, width: f32, p: Palette) -> Response {
     let (fg, bg) = format_colors(ext, p);
     let face = egui::FontId::new(
-        theme::quantize_size(11.0),
+        theme::quantize_size(12.0),
         egui::FontFamily::Name("bookman".into()),
     );
     let size = Vec2::new(width, 22.0);
@@ -1111,7 +1128,7 @@ pub fn compare_view(
             };
             let galley = ui
                 .painter()
-                .layout_no_wrap(tip, theme::font(11.5), p.text);
+                .layout_no_wrap(tip, theme::font(12.0), p.text);
             let pad = Vec2::new(12.0, 6.0);
             let tip_rect = Rect::from_center_size(
                 Pos2::new(rect.center().x, rect.bottom() - 26.0),
@@ -1151,7 +1168,7 @@ pub fn compare_view(
         ui.painter().add(egui::Shape::line(pts, Stroke::new(3.0, Color32::WHITE)));
         let g = ui.painter().layout_no_wrap(
             String::from("处理中…"),
-            theme::font(12.5),
+            theme::font(13.0),
             Color32::WHITE,
         );
         ui.painter().galley(
@@ -1176,8 +1193,8 @@ fn corner_tag(
     label_fg: Color32,
     bg: Color32,
 ) {
-    let lg = painter.layout_no_wrap(label.to_owned(), theme::font(11.5), label_fg);
-    let vg = painter.layout_no_wrap(value.to_owned(), theme::bold_font(11.5), fg);
+    let lg = painter.layout_no_wrap(label.to_owned(), theme::font(12.0), label_fg);
+    let vg = painter.layout_no_wrap(value.to_owned(), theme::bold_font(12.0), fg);
     let pad = Vec2::new(10.0, 5.0);
     let gap = 5.0;
     let lw = lg.size().x;
@@ -1246,6 +1263,7 @@ fn elide_to_width(
 pub fn card_header(
     ui: &mut Ui,
     icon: Icon,
+    icon_color: Color32,
     title: &str,
     summary: &str,
     toggle: Option<&mut bool>,
@@ -1291,22 +1309,22 @@ pub fn card_header(
         .unwrap_or(rect.right() - 22.0);
     let title_g = ui
         .painter()
-        .layout_no_wrap(title.to_owned(), theme::bold_font(13.5), p.text);
-    let title_x = rect.left() + 22.0;
+        .layout_no_wrap(title.to_owned(), theme::bold_font(14.0), p.text);
+    let title_x = rect.left() + 26.0;
     let sum_max = (right_limit - title_x - title_g.size().x - 12.0).max(0.0);
     if sum_max > 12.0 {
-        let g = elide_to_width(ui.painter(), summary, theme::font(11.5), p.text_dim, sum_max);
+        let g = elide_to_width(ui.painter(), summary, theme::font(12.0), p.text_dim, sum_max);
         let sx = right_limit - g.size().x;
         ui.painter()
             .galley(Pos2::new(sx, cy - g.size().y * 0.5), g, p.text_dim);
     }
 
-    // 左侧：图标 + 标题
+    // 左侧：图标（颜色跟随主题，由调用方给）+ 标题
     icon.paint_centered(
         ui.painter(),
-        Pos2::new(rect.left() + 8.0, cy),
-        16.0,
-        if *open { p.text_dim } else { p.text_dim.gamma_multiply(0.85) },
+        Pos2::new(rect.left() + 9.0, cy),
+        18.0,
+        icon_color,
     );
     ui.painter().galley(
         Pos2::new(title_x, cy - title_g.size().y * 0.5),
@@ -1381,14 +1399,15 @@ pub fn ghost_button_small(ui: &mut Ui, label: &str, p: Palette) -> Response {
 }
 
 /// 大拖放区（设计稿「拖入图片或文件夹 / 或点击选择文件」）
-pub fn drop_zone(ui: &mut Ui, width: f32, height: f32, with_formats: bool, p: Palette) -> Response {
+pub fn drop_zone(ui: &mut Ui, width: f32, height: f32, large: bool, p: Palette) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let hovered = resp.hovered();
     let bg = if hovered { p.panel } else { p.input_bg };
-    ui.painter().rect_filled(rect, R_LG, bg);
+    let radius = if large { 16.0 } else { R_LG };
+    ui.painter().rect_filled(rect, radius, bg);
     ui.painter().rect_stroke(
         rect,
-        R_LG,
+        radius,
         Stroke::new(
             1.0,
             if hovered {
@@ -1399,58 +1418,56 @@ pub fn drop_zone(ui: &mut Ui, width: f32, height: f32, with_formats: bool, p: Pa
         ),
         StrokeKind::Inside,
     );
-    let g1 = ui
-        .painter()
-        .layout_no_wrap(String::from("拖入图片或文件夹"), theme::bold_font(13.5), p.text);
-    let g2 = ui
-        .painter()
-        .layout_no_wrap(String::from("或点击选择文件"), theme::font(11.5), p.text_dim);
-    let g3 = if with_formats {
-        Some(ui.painter().layout_no_wrap(
-            String::from("支持 JPG / PNG / WebP / GIF / BMP / TIFF"),
-            theme::font(11.0),
-            p.text_dim.gamma_multiply(0.8),
-        ))
-    } else {
-        None
-    };
-    let icon_size = 22.0;
-    let gh1 = g1.size().y;
-    let gh2 = g2.size().y;
-    let gh3 = g3.as_ref().map(|g| g.size().y).unwrap_or(0.0);
-    let total = icon_size
-        + 8.0
-        + gh1
-        + 4.0
-        + gh2
-        + if g3.is_some() { 6.0 + gh3 } else { 0.0 };
-    let mut y = rect.center().y - total * 0.5;
-    Icon::Upload.paint_centered(
-        ui.painter(),
-        Pos2::new(rect.center().x, y + icon_size * 0.5),
-        icon_size,
-        p.accent,
+    let g1 = ui.painter().layout_no_wrap(
+        String::from("拖入图片或文件夹"),
+        theme::bold_font(if large { 19.0 } else { 13.5 }),
+        p.text,
     );
-    y += icon_size + 8.0;
+    let g2 = ui.painter().layout_no_wrap(
+        String::from("或点击选择文件"),
+        theme::font(if large { 14.0 } else { 12.0 }),
+        p.text_dim,
+    );
+    let g3 = ui.painter().layout_no_wrap(
+        String::from("支持 JPG / PNG / WebP / GIF / BMP / TIFF"),
+        theme::font(if large { 13.0 } else { 12.0 }),
+        p.text_dim,
+    );
+    let (gh1, gh2, gh3) = (g1.size().y, g2.size().y, g3.size().y);
+    // 大号：图标放在一圈强调色浅底里；紧凑版直接画图标
+    let (icon_block, gp1, gp2, gp3) = if large {
+        (56.0, 14.0, 8.0, 10.0)
+    } else {
+        (22.0, 8.0, 4.0, 6.0)
+    };
+    let total = icon_block + gp1 + gh1 + gp2 + gh2 + gp3 + gh3;
+    let mut y = rect.center().y - total * 0.5;
+    let ic = Pos2::new(rect.center().x, y + icon_block * 0.5);
+    if large {
+        ui.painter()
+            .circle_filled(ic, icon_block * 0.5, p.accent.gamma_multiply(0.12));
+        Icon::Upload.paint_centered(ui.painter(), ic, 26.0, p.accent);
+    } else {
+        Icon::Upload.paint_centered(ui.painter(), ic, 20.0, p.accent);
+    }
+    y += icon_block + gp1;
     ui.painter().galley(
         Pos2::new(rect.center().x - g1.size().x * 0.5, y),
         g1,
         p.text,
     );
-    y += gh1 + 4.0;
+    y += gh1 + gp2;
     ui.painter().galley(
         Pos2::new(rect.center().x - g2.size().x * 0.5, y),
         g2,
         p.text_dim,
     );
-    if let Some(g) = g3 {
-        let gw = g.size().x;
-        ui.painter().galley(
-            Pos2::new(rect.center().x - gw * 0.5, y + gh2 + 6.0),
-            g,
-            p.text_dim.gamma_multiply(0.8),
-        );
-    }
+    y += gh2 + gp3;
+    ui.painter().galley(
+        Pos2::new(rect.center().x - g3.size().x * 0.5, y),
+        g3,
+        p.text_dim,
+    );
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1466,7 +1483,7 @@ pub fn menu_row(ui: &mut Ui, label: &str, active: bool, p: Palette) -> Response 
     let fg = if active { p.accent } else { p.text };
     let g = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), theme::font(12.5), fg);
+        .layout_no_wrap(label.to_owned(), theme::font(13.0), fg);
     ui.painter().galley(
         Pos2::new(rect.left() + 8.0, rect.center().y - g.size().y * 0.5),
         g,
@@ -1505,10 +1522,10 @@ pub fn check_box(ui: &mut Ui, checked: &mut bool, p: Palette) -> Response {
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(r, 3.5, bg);
+    ui.painter().rect_filled(r, 2.2, bg);
     ui.painter().rect_stroke(
         r,
-        3.5,
+        2.2,
         Stroke::new(
             1.0,
             if *checked {
@@ -2154,7 +2171,7 @@ pub fn stat(
         .layout_no_wrap(label.to_owned(), theme::font(12.0), p.text_dim);
     let vg = ui.painter().layout_no_wrap(
         value.to_owned(),
-        theme::bold_font(17.0),
+        theme::bold_font(18.0),
         value_color,
     );
     let tg = tail.map(|(t, _)| {

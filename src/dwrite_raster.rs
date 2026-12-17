@@ -458,8 +458,8 @@ fn rasterize(request: &GlyphRasterizerRequest<'_>) -> Option<RasterizedGlyph> {
                     &run,
                     1.0,
                     None,
-                    DWRITE_RENDERING_MODE_NATURAL,
-                    DWRITE_MEASURING_MODE_NATURAL,
+                    DWRITE_RENDERING_MODE_GDI_CLASSIC,
+                    DWRITE_MEASURING_MODE_GDI_CLASSIC,
                     0.0,
                     0.0,
                 )

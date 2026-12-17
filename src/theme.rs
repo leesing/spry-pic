@@ -68,7 +68,7 @@ impl Palette {
         panel_alt: Color32::from_rgb(0x1A, 0x1E, 0x26),
         stroke: Color32::from_rgb(0x26, 0x2B, 0x35),
         text: Color32::from_rgb(0xE7, 0xEA, 0xF0),
-        text_dim: Color32::from_rgb(0x9B, 0xA4, 0xB5),
+        text_dim: Color32::from_rgb(0xA9, 0xB2, 0xC2),
         accent: DEFAULT_ACCENT_DARK,
         good: Color32::from_rgb(0x35, 0xC2, 0x8E),
         bad: Color32::from_rgb(0xE5, 0x48, 0x4D),
@@ -85,7 +85,7 @@ impl Palette {
         panel_alt: Color32::from_rgb(0xF7, 0xF8, 0xFA),
         stroke: Color32::from_rgb(0xE2, 0xE5, 0xEB),
         text: Color32::from_rgb(0x19, 0x1C, 0x23),
-        text_dim: Color32::from_rgb(0x57, 0x5F, 0x6E),
+        text_dim: Color32::from_rgb(0x4B, 0x53, 0x62),
         accent: DEFAULT_ACCENT_LIGHT,
         good: Color32::from_rgb(0x18, 0x9A, 0x70),
         bad: Color32::from_rgb(0xD3, 0x3A, 0x40),
@@ -174,26 +174,22 @@ pub fn quantize_size(size_pt: f32) -> f32 {
 /// 具体数字，等哪天要整体放大/缩小，把它们换成本模块的常量就行。
 #[allow(dead_code)]
 pub mod size {
-    /// 提示性说明、状态描述
-    /// 规范：次要文字 11（10 只用于注释级提示）
-    pub const HINT: f32 = 11.0;
+    /// 最小的非装饰文字（次要说明、摘要）——12 起步，不再用 11
+    pub const HINT: f32 = 12.0;
     /// 字段名、参数分组标签
     pub const LABEL: f32 = 13.0;
     /// 正文
-    /// 规范：正文 13
     pub const BODY: f32 = 13.0;
     /// 按钮文字、文件名
-    /// 规范：按钮用正文号 13
     pub const BUTTON: f32 = 13.0;
-    /// 区域标题
-    /// 规范：标题 15
-    pub const TITLE: f32 = 15.0;
-    /// 对比区空状态的主提示
-    /// 规范：大标题 15（不再区分 17/16 两档）
-    pub const HERO: f32 = 15.0;
-    /// 「添加图片 / 添加文件夹」按钮，比普通按钮大一号
-    /// 规范：添加按钮与正文同号
-    pub const ADD_BTN: f32 = 13.0;
+    /// 卡片标题 / 区域标题
+    pub const TITLE: f32 = 14.0;
+    /// 区域大标题（队列 / 参数方案）
+    pub const HEADING: f32 = 16.0;
+    /// 空状态主提示（预览大拖放区）
+    pub const HERO: f32 = 19.0;
+    /// 「添加图片 / 添加文件夹」按钮
+    pub const ADD_BTN: f32 = 14.0;
 }
 
 /// 正文/次要文字用它取字号（自动量化到整数物理像素）

@@ -70,6 +70,10 @@ pub enum Icon {
     Resize,
     /// 水滴（水印）
     Droplet,
+    /// 四角框（压缩）
+    Corners,
+    /// 暂停（两根竖条）
+    Pause,
 }
 
 impl Icon {
@@ -352,24 +356,15 @@ impl Icon {
                 }
             }
             Self::Resize => {
-                // 对角箭头 + 四个角括号
-                painter.add(Shape::line(
-                    vec![at(3.0, 6.0), at(3.0, 3.0), at(6.0, 3.0)],
+                // 设计稿：圆角卡片 + 两条短横线
+                painter.rect_stroke(
+                    Rect::from_min_max(at(2.6, 3.4), at(13.4, 12.6)),
+                    2.2 * g,
                     st,
-                ));
-                painter.add(Shape::line(
-                    vec![at(10.0, 13.0), at(13.0, 13.0), at(13.0, 10.0)],
-                    st,
-                ));
-                painter.add(Shape::line_segment([at(5.2, 10.8), at(10.8, 5.2)], st));
-                painter.add(Shape::line(
-                    vec![at(7.4, 5.2), at(10.8, 5.2), at(10.8, 8.6)],
-                    st,
-                ));
-                painter.add(Shape::line(
-                    vec![at(8.6, 10.8), at(5.2, 10.8), at(5.2, 7.4)],
-                    st,
-                ));
+                    eframe::egui::StrokeKind::Inside,
+                );
+                painter.add(Shape::line_segment([at(5.2, 7.1), at(10.8, 7.1)], st));
+                painter.add(Shape::line_segment([at(5.2, 9.5), at(8.8, 9.5)], st));
             }
             Self::Droplet => {
                 painter.circle_stroke(at(8.0, 10.0), 3.5 * g, st);
@@ -392,6 +387,32 @@ impl Icon {
                 for (y, x1) in [(4.2f32, 14.0f32), (8.0, 12.4), (11.8, 10.8)] {
                     painter.add(Shape::line_segment([at(8.0, y), at(x1, y)], st));
                 }
+            }
+            Self::Corners => {
+                // 四个角的短折线（压缩）
+                for (xs, ys) in [
+                    ([3.2, 3.2, 7.0], [7.0, 3.2, 3.2]),
+                    ([9.0, 12.8, 12.8], [3.2, 3.2, 7.0]),
+                    ([3.2, 3.2, 7.0], [9.0, 12.8, 12.8]),
+                    ([9.0, 12.8, 12.8], [12.8, 12.8, 9.0]),
+                ] {
+                    painter.add(Shape::line(
+                        vec![at(xs[0], ys[0]), at(xs[1], ys[1]), at(xs[2], ys[2])],
+                        st,
+                    ));
+                }
+            }
+            Self::Pause => {
+                painter.rect_filled(
+                    Rect::from_min_max(at(5.2, 3.6), at(7.3, 12.4)),
+                    1.1 * g,
+                    color,
+                );
+                painter.rect_filled(
+                    Rect::from_min_max(at(8.7, 3.6), at(10.8, 12.4)),
+                    1.1 * g,
+                    color,
+                );
             }
         }
     }

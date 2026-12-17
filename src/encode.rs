@@ -1123,6 +1123,7 @@ pub enum Msg {
 pub struct Pool {
     rx: Receiver<Msg>,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     pub total: usize,
     pub processed: usize,
 }
@@ -1133,17 +1134,23 @@ impl Pool {
         let (tx, rx) = mpsc::channel::<Msg>();
         let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
         let cancel = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(false));
         let workers = concurrency.clamp(1, 16).min(total.max(1));
 
         for _ in 0..workers {
             let queue = Arc::clone(&queue);
             let tx: Sender<Msg> = tx.clone();
             let cancel = Arc::clone(&cancel);
+            let pause = Arc::clone(&pause);
             let ctx = ctx.clone();
 
             std::thread::Builder::new()
                 .name(String::from("sprypic-encode"))
                 .spawn(move || loop {
+                    // 暂停：在取下一个任务前原地等（已经开工的那张会做完）
+                    while pause.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
@@ -1173,6 +1180,7 @@ impl Pool {
         Self {
             rx,
             cancel,
+            pause,
             total,
             processed: 0,
         }
@@ -1180,6 +1188,11 @@ impl Pool {
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// 暂停 / 继续（已经开始的单张会做完，之后停在队列前）
+    pub fn pause(&self, on: bool) {
+        self.pause.store(on, Ordering::Relaxed);
     }
 
     pub fn drain(&mut self) -> Vec<Msg> {
