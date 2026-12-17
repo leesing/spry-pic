@@ -1316,7 +1316,7 @@ pub fn card_header(
         let g = elide_to_width(ui.painter(), summary, theme::font(12.0), p.text_dim, sum_max);
         let sx = right_limit - g.size().x;
         ui.painter()
-            .galley(Pos2::new(sx, cy - g.size().y * 0.5 - 2.0), g, p.text_dim);
+            .galley(Pos2::new(sx, cy - g.size().y * 0.5 - 1.0), g, p.text_dim);
     }
 
     // 左侧：SVG 图标（贴图染色，颜色由调用方给）+ 标题

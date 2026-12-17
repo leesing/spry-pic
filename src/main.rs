@@ -316,6 +316,10 @@ struct App {
     card_icons: Option<icon_svg::CardIcons>,
     /// 右侧各卡片上次展开时量到的高度（压缩/尺寸/水印/输出/其他），用于折叠动画
     card_heights: [f32; 5],
+    /// 关闭确认：处理中关闭窗口时先暂停并确认
+    close_confirm: bool,
+    close_was_running: bool,
+    allow_close: bool,
     // ---- 右侧参数区卡片的展开状态 ----
     compress_open: bool,
     resize_open: bool,
@@ -481,6 +485,9 @@ impl App {
             preview_full: false,
             card_icons: None,
             card_heights: [360.0, 360.0, 460.0, 420.0, 160.0],
+            close_confirm: false,
+            close_was_running: false,
+            allow_close: false,
             compress_open: true,
             resize_open: false,
             wm_open: true,
@@ -1579,10 +1586,15 @@ impl App {
                     // ---- 中：进度；完成数量放在进度条右侧上方 ----
                     let bar_w = (ui.available_width() - buttons_w - 10.0).max(110.0);
                     ui.allocate_ui_with_layout(
-                        Vec2::new(bar_w, 44.0),
+                        Vec2::new(bar_w, 34.0),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            // 文字行定高 20：否则默认 interact_size(32) 会把行撑高，进度条就被顶到底边
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(bar_w, 20.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 ui.label(RichText::new("进度").size(12.0).color(p.text_dim));
                                 ui.label(
@@ -1606,8 +1618,9 @@ impl App {
                                             .color(p.text_dim),
                                     );
                                 });
-                            });
-                            ui.add_space(4.0);
+                                },
+                            );
+                            ui.add_space(6.0);
                             progress_capsule(ui, shown, p);
                         },
                     );
@@ -3866,6 +3879,103 @@ impl App {
 
     /// 命名新预设的小窗
     /// 「恢复初始设置」确认弹窗
+    /// 关闭确认弹窗：处理中关闭窗口时弹出，避免误关丢进度
+    fn close_dialog(&mut self, ctx: &egui::Context) {
+        if !self.close_confirm {
+            return;
+        }
+        let p = self.palette();
+        let (w, h) = (430.0, 212.0);
+        let screen = ctx.content_rect();
+
+        // 压暗 + 挡住底下所有交互
+        egui::Area::new(egui::Id::unique("close-block"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(110));
+            });
+
+        let mut keep = false;
+        let mut quit = false;
+        let win = Rect::from_center_size(screen.center(), Vec2::new(w, h));
+        egui::Area::new(egui::Id::unique("close-dialog"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(win.min)
+            .show(ctx, |ui| {
+                ui.painter().add(
+                    egui::epaint::Shadow {
+                        offset: [0, 10],
+                        blur: 30,
+                        spread: 0,
+                        color: Color32::from_black_alpha(60),
+                    }
+                    .as_shape(win, 12.0),
+                );
+                ui.painter().rect_filled(win, 12.0, p.panel);
+                ui.painter().rect_stroke(
+                    win,
+                    12.0,
+                    Stroke::new(1.0, p.stroke),
+                    StrokeKind::Inside,
+                );
+                let head = Rect::from_min_size(win.min, Vec2::new(w, 44.0));
+                dialog_header(ui, head, "正在处理中", p, &mut keep);
+                let body = Rect::from_min_max(Pos2::new(win.left(), head.bottom()), win.max);
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(body.shrink2(Vec2::new(20.0, 16.0))),
+                    |ui| {
+                        ui.set_width(ui.available_width());
+                        let total = self.checked_count();
+                        let done = self.done_count();
+                        ui.label(
+                            RichText::new(format!(
+                                "已完成 {done} / {total}，还有 {} 张没处理完。",
+                                total.saturating_sub(done)
+                            ))
+                            .size(13.0)
+                            .color(p.text_dim),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "现在退出会中断这批任务；已完成的结果已经保存。要退出还是继续处理？",
+                            )
+                            .size(13.0)
+                            .color(p.text_dim),
+                        );
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if primary_button(ui, "继续处理", 104.0, p, true).clicked() {
+                                keep = true;
+                            }
+                            if outline_button(ui, "退出程序", None, 104.0, p).clicked() {
+                                quit = true;
+                            }
+                        });
+                    },
+                );
+            });
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            keep = true;
+        }
+        if quit {
+            if let Some(pool) = self.pool.as_ref() {
+                pool.cancel();
+            }
+            self.allow_close = true;
+            self.close_confirm = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if keep {
+            self.close_confirm = false;
+            // 原来在跑就恢复；本来就是用户自己暂停的，保持暂停
+            if self.close_was_running {
+                self.resume_run();
+            }
+        }
+    }
+
     fn reset_dialog(&mut self, ctx: &egui::Context) {
         if !self.reset_dialog_open {
             return;
@@ -4235,6 +4345,18 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) {
             self.flush_settings();
             self.save_session();
+            // 正在处理（或已暂停但仍有一批没做完）：先拦下这次关闭，暂停后台并弹确认
+            if matches!(self.phase, Phase::Running | Phase::Paused) && !self.allow_close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if !self.close_confirm {
+                    self.close_was_running = self.phase == Phase::Running;
+                    if let Some(pool) = self.pool.as_ref() {
+                        pool.pause(true);
+                    }
+                    self.phase = Phase::Paused;
+                    self.close_confirm = true;
+                }
+            }
         }
 
         // 拖放导入
@@ -4304,6 +4426,7 @@ impl eframe::App for App {
             && !self.picker_open
             && !self.reset_dialog_open
             && !self.queue_menu_open
+            && !self.close_confirm
             && self.save_dialog.is_none()
         {
             match self.phase {
@@ -4351,6 +4474,7 @@ impl eframe::App for App {
         self.settings_page(&ctx);
         self.about_window(&ctx);
         self.toast_overlay(&ctx);
+        self.close_dialog(&ctx);
 
         if self.phase == Phase::Running {
             ctx.request_repaint_after(Duration::from_millis(80));
