@@ -669,22 +669,34 @@ pub fn apply_style(ctx: &egui::Context, accent: Option<Color32>) {
 
                 v.widgets.inactive.bg_fill = p.input_bg;
                 v.widgets.inactive.weak_bg_fill = p.input_bg;
+                v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.stroke);
                 v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
                 v.widgets.inactive.corner_radius = CornerRadius::same(8);
 
                 v.widgets.hovered.bg_fill = p.hover;
                 v.widgets.hovered.weak_bg_fill = p.hover;
+                v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.stroke);
                 v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
                 v.widgets.hovered.corner_radius = CornerRadius::same(8);
 
                 v.widgets.active.bg_fill = p.active;
                 v.widgets.active.weak_bg_fill = p.active;
+                v.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
                 v.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
                 v.widgets.active.corner_radius = CornerRadius::same(8);
+
+                // 下拉展开时的按钮：底色/边框和分段胶囊保持同一套
+                v.widgets.open.bg_fill = p.input_bg;
+                v.widgets.open.weak_bg_fill = p.input_bg;
+                v.widgets.open.bg_stroke = Stroke::new(1.0, p.stroke);
+                v.widgets.open.fg_stroke = Stroke::new(1.0, p.text);
+                v.widgets.open.corner_radius = CornerRadius::same(8);
             }
 
             style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-            style.spacing.button_padding = Vec2::new(10.0, 6.0);
+            // 下拉框/输入框统一 32 高，和分段胶囊（32）同高；竖向内边距让内容不超过 32
+            style.spacing.interact_size.y = 32.0;
+            style.spacing.button_padding = Vec2::new(10.0, 4.0);
             style.spacing.scroll.bar_width = 8.0;
             style.text_styles.insert(egui::TextStyle::Body, font(13.0));
             style.text_styles.insert(egui::TextStyle::Button, font(13.0));

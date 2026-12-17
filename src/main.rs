@@ -14,6 +14,7 @@
 mod encode;
 mod exif;
 mod fontlist;
+mod icon_svg;
 mod icons;
 mod model;
 mod persist;
@@ -311,6 +312,10 @@ struct App {
     queue_menu_guard: bool,
     /// 预览全屏（只保留标题栏 + 预览）
     preview_full: bool,
+    /// 右侧区块图标（SVG 光栅化贴图）
+    card_icons: Option<icon_svg::CardIcons>,
+    /// 右侧各卡片上次展开时量到的高度（压缩/尺寸/水印/输出/其他），用于折叠动画
+    card_heights: [f32; 5],
     // ---- 右侧参数区卡片的展开状态 ----
     compress_open: bool,
     resize_open: bool,
@@ -474,6 +479,8 @@ impl App {
             queue_menu_anchor: Pos2::ZERO,
             queue_menu_guard: false,
             preview_full: false,
+            card_icons: None,
+            card_heights: [360.0, 360.0, 460.0, 420.0, 160.0],
             compress_open: true,
             resize_open: false,
             wm_open: true,
@@ -1497,12 +1504,16 @@ impl App {
         let mut do_stop = false;
         let mut open_out = false;
 
+        let side_w = side_width(ui);
+        const SIDE_PAD: f32 = 14.0;
+        const PRIMARY_W: f32 = 148.0;
+
         egui::Panel::bottom("status")
             .exact_size(64.0)
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(14, 0)),
+                    .inner_margin(egui::Margin::symmetric(0, 0)),
             )
             .show(ui, |ui| {
                 // 顶部一道分隔线：状态栏和上面的内容不能糊成一片
@@ -1511,36 +1522,49 @@ impl App {
                     .hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.stroke));
 
                 ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.spacing_mut().item_spacing.x = 0.0;
 
-                    // ---- 左：四组统计 ----
-                    stat(
-                        ui,
-                        "累计节省",
-                        &saved_s,
-                        if has_out {
-                            Some((ratio_s.as_str(), p.good))
-                        } else {
-                            None
+                    // ---- 左：与左侧栏同宽的一块，放 原始 / 输出 / 节省 ----
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(side_w, 44.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_width(side_w);
+                            ui.set_max_width(side_w);
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.add_space(SIDE_PAD);
+                            stat(ui, "原始", &src_s, None, p.text, p);
+                            stat(
+                                ui,
+                                "输出",
+                                &out_s,
+                                None,
+                                if has_out { p.text } else { dim_text },
+                                p,
+                            );
+                            stat(
+                                ui,
+                                "节省",
+                                &saved_s,
+                                if has_out {
+                                    Some((ratio_s.as_str(), p.good))
+                                } else {
+                                    None
+                                },
+                                if has_out { p.text } else { dim_text },
+                                p,
+                            );
                         },
-                        if has_out { p.text } else { dim_text },
-                        p,
                     );
-                    vsep(ui, p);
-                    stat(ui, "原始", &src_s, None, p.text, p);
-                    stat(
-                        ui,
-                        "输出",
-                        &out_s,
-                        None,
-                        if has_out { p.text } else { dim_text },
-                        p,
+                    // 左侧栏右边界在底栏里延续一段，信息块正好和左栏等宽
+                    ui.painter().vline(
+                        bar.left() + side_w,
+                        (bar.top() + 12.0)..=(bar.bottom() - 12.0),
+                        Stroke::new(1.0, p.stroke),
                     );
-                    stat(ui, "完成", &cnt_s, None, p.text, p);
-                    vsep(ui, p);
+                    ui.add_space(SIDE_PAD);
 
                     // ---- 右：主按钮（最右，紧贴参数面板）+ 次按钮 ----
-                    const PRIMARY_W: f32 = 148.0;
                     let (sec_label, sec_icon, sec_w) = if busy {
                         ("停止", Icon::Stop, 112.0f32)
                     } else if has_out {
@@ -1550,10 +1574,10 @@ impl App {
                     };
                     let buttons_w = PRIMARY_W
                         + if sec_w > 0.0 { 8.0 + sec_w } else { 0.0 }
-                        + 12.0;
+                        + SIDE_PAD;
 
-                    // ---- 中：进度（占满剩余宽度）----
-                    let bar_w = (ui.available_width() - buttons_w).max(110.0);
+                    // ---- 中：进度；完成数量放在进度条右侧上方 ----
+                    let bar_w = (ui.available_width() - buttons_w - 10.0).max(110.0);
                     ui.allocate_ui_with_layout(
                         Vec2::new(bar_w, 44.0),
                         Layout::top_down(Align::Min),
@@ -1575,6 +1599,13 @@ impl App {
                                         );
                                     }
                                 }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!("完成 {cnt_s}"))
+                                            .size(12.0)
+                                            .color(p.text_dim),
+                                    );
+                                });
                             });
                             ui.add_space(4.0);
                             progress_capsule(ui, shown, p);
@@ -1583,6 +1614,7 @@ impl App {
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add_space(SIDE_PAD);
                         let wm = self.settings.wm_on || self.settings.wm_only;
                         let only_wm = self.settings.wm_only;
                         // 主按钮四态同位置同宽度：开始 → 暂停 → 继续 → 重新…
@@ -2016,9 +2048,8 @@ impl App {
     }
     fn queue_panel(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
-        // 队列 22%（300~460），预览自适应，参数 24%
-        let win_w = ui.max_rect().width();
-        let queue_w = (win_w * 0.22).clamp(300.0, 400.0);
+        // 左右侧栏同宽（24%，300~400），预览自适应
+        let queue_w = side_width(ui);
         egui::Panel::left("queue")
             .resizable(false)
             .exact_size(queue_w)
@@ -2067,25 +2098,49 @@ impl App {
                                         .color(p.text),
                                 );
                                 ui.add_space(2.0);
-                                ui.label(
-                                    RichText::new(format!(
-                                        "已选 {} / {}",
-                                        self.checked_count(),
-                                        self.items.len()
-                                    ))
-                                    .size(12.0)
-                                    .color(p.text_dim),
-                                );
+                                {
+                                    // 已选数量徽章下移 2px
+                                    let g = ui.painter().layout_no_wrap(
+                                        format!(
+                                            "已选 {} / {}",
+                                            self.checked_count(),
+                                            self.items.len()
+                                        ),
+                                        theme::font(12.0),
+                                        p.text_dim,
+                                    );
+                                    let (r, _) = ui.allocate_exact_size(
+                                        Vec2::new(g.size().x, 30.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            r.left(),
+                                            r.center().y - g.size().y * 0.5 + 2.0,
+                                        ),
+                                        g,
+                                        p.text_dim,
+                                    );
+                                }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
-                                    // 排序 + 筛选
-                                    let r = icon_btn(
-                                        ui,
-                                        Icon::SortFilter,
-                                        26.0,
-                                        self.queue_menu_open,
-                                        p,
-                                    );
+                                    // 排序 + 筛选（整组下移 1px）
+                                    let r = ui
+                                        .allocate_ui_with_layout(
+                                            Vec2::new(26.0, 30.0),
+                                            Layout::top_down(Align::Center),
+                                            |ui| {
+                                                ui.add_space(3.0);
+                                                icon_btn(
+                                                    ui,
+                                                    Icon::SortFilter,
+                                                    26.0,
+                                                    self.queue_menu_open,
+                                                    p,
+                                                )
+                                            },
+                                        )
+                                        .inner;
                                     if r.clicked() {
                                         self.queue_menu_open = !self.queue_menu_open;
                                         self.queue_menu_guard = self.queue_menu_open;
@@ -2464,6 +2519,16 @@ impl App {
 
     fn settings_panel(&mut self, ui: &mut egui::Ui) {
         let p = self.palette();
+        // 区块图标（SVG 光栅化贴图）：只加载一次
+        let icons = match self.card_icons.clone() {
+            Some(i) => i,
+            None => {
+                let i = icon_svg::CardIcons::load(ui.ctx());
+                self.card_icons = Some(i.clone());
+                i
+            }
+        };
+        let mut card_h = self.card_heights;
         let mut s = std::mem::take(&mut self.settings);
         let running = matches!(self.phase, Phase::Running | Phase::Paused);
 
@@ -2473,9 +2538,8 @@ impl App {
         let mut delete_preset: Option<String> = None;
         let mut reset_defaults = false;
 
-        // 参数栏 25%（最小 300、最大 420），窗口变窄时优先让预览区保住宽度
-        let win_w = ui.max_rect().width();
-        let settings_w = (win_w * 0.25).clamp(300.0, 420.0);
+        // 与左侧栏同宽（24%，300~400）
+        let settings_w = side_width(ui);
         egui::Panel::right("settings")
             .resizable(false)
             .exact_size(settings_w)
@@ -2492,22 +2556,22 @@ impl App {
                     .show(ui, |ui| {
                 ui.add_space(12.0);
                 ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 30.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
+                        ui.set_min_height(30.0);
                         ui.label(
                             RichText::new("参数方案")
                                 .font(theme::bold_font(16.0))
                                 .color(p.text),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ghost_button(ui, "恢复默认", 76.0, p).clicked() {
+                            if ghost_button_small(ui, "恢复默认", p).clicked() {
                                 reset_defaults = true;
                             }
                         });
                     },
                 );
-                ui.add_space(8.0);
                     });
 
                 // 只有用户自己在滚/在拖时才记录位置：否则内容变矮时 egui 把
@@ -2526,8 +2590,7 @@ impl App {
                         // 内容左右各留 12；滚动条在滚动区最右缘（即窗口右边）
                         egui::Frame::new()
                             .inner_margin(egui::Margin::symmetric(12, 0))
-                            .show(ui, |ui| {
-                        ui.add_space(12.0);
+                            .show(ui, |ui|{
 
                         // ===================== 压缩 =====================
                         let png_out = s.format == OutFormat::Png;
@@ -2561,8 +2624,12 @@ impl App {
                             };
                             card_header(
                                 ui,
-                                Icon::Corners,
-                                if s.wm_only { p.text_dim } else { p.accent },
+                                &icons.compress,
+                                if s.wm_only {
+                                    p.accent.gamma_multiply(0.55)
+                                } else {
+                                    p.accent
+                                },
                                 "压缩",
                                 &comp_summary,
                                 Some(&mut comp_on),
@@ -2576,7 +2643,9 @@ impl App {
                                     s.wm_on = true;
                                 }
                             }
-                            if self.compress_open && !s.wm_only {
+                            let body_open = self.compress_open && !s.wm_only;
+                            let iid = ui.make_persistent_id("sec-anim-compress");
+                            animated_section(ui, iid, body_open, &mut card_h[0], |ui| {
                                 ui.add_space(8.0);
                                 ui.add_enabled_ui(!s.wm_only, |ui| {
                     // ---------- 预设 ----------
@@ -2656,9 +2725,7 @@ impl App {
                         }
                     }
 
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(8.0);
+                    ui.add_space(12.0);
 
                     // ---------- 压缩等级 ----------
                     ui.label(RichText::new("压缩等级").size(12.0).color(p.text_dim));
@@ -2747,14 +2814,10 @@ impl App {
                         .response
                         .on_hover_text(format_desc(s.format));
 
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-
                                 });
-                            }
+                            });
                         });
-                        ui.add_space(12.0);
+                        ui.add_space(4.0);
 
                         // ===================== 尺寸调整 =====================
                         let resize_summary = if !s.resize_on {
@@ -2773,22 +2836,36 @@ impl App {
                                 ResizeMode::LongEdge => format!("长边 {}", s.long_edge),
                             }
                         };
+                        let resize_on_before = s.resize_on;
                         card(ui, p, |ui| {
+                            let mut dummy_open = false;
+                            let open_ref = if s.resize_on {
+                                &mut self.resize_open
+                            } else {
+                                &mut dummy_open
+                            };
                             card_header(
                                 ui,
-                                Icon::Resize,
-                                if s.resize_on { p.accent } else { p.text_dim },
+                                &icons.resize,
+                                if s.resize_on {
+                                    p.accent
+                                } else {
+                                    p.accent.gamma_multiply(0.55)
+                                },
                                 "尺寸调整",
                                 &resize_summary,
-                                None,
-                                &mut self.resize_open,
+                                Some(&mut s.resize_on),
+                                open_ref,
                                 p,
                             );
-                            if self.resize_open {
-                                ui.add_space(6.0);
-                    // ---------- 尺寸调整 ----------
-                    switch(ui, "调整图片尺寸", &mut s.resize_on, p);
-
+                            // 打开开关 → 自动展开
+                            if s.resize_on && !resize_on_before {
+                                self.resize_open = true;
+                            }
+                            let body_open = self.resize_open && s.resize_on;
+                            let iid = ui.make_persistent_id("sec-anim-resize");
+                            animated_section(ui, iid, body_open, &mut card_h[1], |ui| {
+                                ui.add_space(8.0);
                     if s.resize_on {
                         // 五种缩放方式收进一个下拉，避免两排胶囊把面板撑得很高
                         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2995,10 +3072,9 @@ impl App {
                             ui.label(RichText::new(line).size(12.0).color(p.text_dim));
                         }
                     }
-
-                            }
+                            });
                         });
-                        ui.add_space(12.0);
+                        ui.add_space(4.0);
 
                         // ===================== 水印 =====================
                         let wm_pos_txt = [
@@ -3026,8 +3102,12 @@ impl App {
                             };
                             card_header(
                                 ui,
-                                Icon::Droplet,
-                                if s.wm_on { p.accent } else { p.text_dim },
+                                &icons.watermark,
+                                if s.wm_on {
+                                    p.accent
+                                } else {
+                                    p.accent.gamma_multiply(0.55)
+                                },
                                 "水印",
                                 &wm_summary,
                                 Some(&mut s.wm_on),
@@ -3037,7 +3117,9 @@ impl App {
                             if !s.wm_on {
                                 s.wm_only = false;
                             }
-                            if self.wm_open && s.wm_on {
+                            let body_open = self.wm_open && s.wm_on;
+                            let iid = ui.make_persistent_id("sec-anim-watermark");
+                            animated_section(ui, iid, body_open, &mut card_h[2], |ui| {
                                 ui.add_space(4.0);
                         ui.add_enabled_ui(s.wm_on, |ui| {
                             ui.add_space(2.0);
@@ -3236,7 +3318,7 @@ impl App {
                             }
                         });
 
-                            }
+                            });
                         });
                         // 后缀跟随模式自动变（用户手动改过后就不动）
                         if self.suffix_auto {
@@ -3251,7 +3333,7 @@ impl App {
                                 s.suffix = String::from(want);
                             }
                         }
-                        ui.add_space(12.0);
+                        ui.add_space(4.0);
 
                         // ===================== 输出 =====================
                         let same_dir = s.out_dir.trim().is_empty()
@@ -3277,16 +3359,17 @@ impl App {
                         card(ui, p, |ui| {
                             card_header(
                                 ui,
-                                Icon::Folder,
-                                p.text_dim,
+                                &icons.output,
+                                p.accent,
                                 "输出",
                                 &out_summary,
                                 None,
                                 &mut self.out_open,
                                 p,
                             );
-                            if self.out_open {
-                                ui.add_space(6.0);
+                            let iid = ui.make_persistent_id("sec-anim-output");
+                            animated_section(ui, iid, self.out_open, &mut card_h[3], |ui| {
+                                ui.add_space(8.0);
                     // ---------- 保存位置 ----------
                     section_label(ui, "保存位置", p);
                     let same = s.out_dir.trim().is_empty()
@@ -3468,25 +3551,25 @@ impl App {
                                 );
                             });
                     }
-
-                            }
+                            });
                         });
-                        ui.add_space(12.0);
+                        ui.add_space(4.0);
 
                         // ===================== 其他 =====================
                         card(ui, p, |ui| {
                             card_header(
                                 ui,
-                                Icon::Settings,
-                                p.text_dim,
+                                &icons.other,
+                                p.accent,
                                 "其他",
                                 "",
                                 None,
                                 &mut self.other_open,
                                 p,
                             );
-                            if self.other_open {
-                                ui.add_space(6.0);
+                            let iid = ui.make_persistent_id("sec-anim-other");
+                            animated_section(ui, iid, self.other_open, &mut card_h[4], |ui| {
+                                ui.add_space(8.0);
                     // ---------- 其他（默认展开，不做折叠）----------
                     ui.add_enabled_ui(!running, |ui| {
                         switch(ui, "保留 EXIF", &mut s.keep_exif, p).on_hover_text(
@@ -3497,11 +3580,10 @@ impl App {
                         ui.add_space(8.0);
                         capsule_slider(ui, "并发数", &mut s.concurrency, 1..=16, "", p);
                     });
-
-                            }
+                            });
                         });
 
-                        ui.add_space(16.0);
+                        ui.add_space(8.0);
                             });
                     });
                 // 用户滚动后把新位置记下来，下一帧继续钉住
@@ -3513,6 +3595,7 @@ impl App {
                 }
             });
 
+        self.card_heights = card_h;
         self.settings = s;
 
         // ---- 面板里的动作在这里统一落地 ----
@@ -4440,6 +4523,12 @@ fn collect_images(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
 }
 
 /// 设置页里的分组标题：左边标题，右边一条淡线把区块分开
+/// 左右侧栏的统一宽度：按窗口内容区宽度的 24% 取，最小 300、最大 400。
+/// 左右两边永远用同一个值，窗口怎么缩放都同宽。
+fn side_width(ui: &egui::Ui) -> f32 {
+    (ui.ctx().content_rect().width() * 0.24).clamp(300.0, 400.0)
+}
+
 fn section_label(ui: &mut egui::Ui, text: &str, p: Palette) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());

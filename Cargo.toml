@@ -32,6 +32,8 @@ image = { version = "0.25", default-features = false, features = [
     "ico",
 ] }
 rfd = "0.15"
+# 区块图标：SVG 源文件 + resvg 光栅化（只取 alpha，绘制时用主题色染色）
+resvg = { version = "0.49", default-features = false }
 # JPEG 编码：mozjpeg 的纯 Rust 移植，带 trellis 量化 + progressive + 优化霍夫曼 +
 # 过冲去振铃。同画质比 libjpeg baseline 小 30%~55%，且不需要 NASM/CMake，编译零外部依赖
 mozjpeg-rs = { version = "0.9", default-features = false }

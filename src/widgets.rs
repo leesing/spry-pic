@@ -4,8 +4,8 @@
 //! 这样 egui 升级时不容易编译失败。
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
-    TextureHandle, Ui, Vec2,
+    self, Align, Align2, Color32, CursorIcon, Layout, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, TextureHandle, Ui, Vec2,
 };
 
 // ---------------- 控件尺寸令牌（见 docs/UI-SPEC.md）----------------
@@ -1262,7 +1262,7 @@ fn elide_to_width(
 /// 卡片标题行：图标 + 标题 + 摘要 + [开关] + 折叠箭头；点行（开关除外）切换展开
 pub fn card_header(
     ui: &mut Ui,
-    icon: Icon,
+    icon: &TextureHandle,
     icon_color: Color32,
     title: &str,
     summary: &str,
@@ -1316,18 +1316,23 @@ pub fn card_header(
         let g = elide_to_width(ui.painter(), summary, theme::font(12.0), p.text_dim, sum_max);
         let sx = right_limit - g.size().x;
         ui.painter()
-            .galley(Pos2::new(sx, cy - g.size().y * 0.5), g, p.text_dim);
+            .galley(Pos2::new(sx, cy - g.size().y * 0.5 - 2.0), g, p.text_dim);
     }
 
-    // 左侧：图标（颜色跟随主题，由调用方给）+ 标题
-    icon.paint_centered(
-        ui.painter(),
-        Pos2::new(rect.left() + 9.0, cy),
-        18.0,
+    // 左侧：SVG 图标（贴图染色，颜色由调用方给）+ 标题
+    // 图标 + 加粗标题这一组整体上移 2px：贴图是方盒，光按盒子居中时标题会看着偏下
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 9.0, cy - 1.0),
+        Vec2::splat(18.0),
+    );
+    ui.painter().image(
+        icon.id(),
+        icon_rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
         icon_color,
     );
     ui.painter().galley(
-        Pos2::new(title_x, cy - title_g.size().y * 0.5),
+        Pos2::new(title_x, cy - title_g.size().y * 0.5 - 2.0),
         title_g,
         p.text,
     );
@@ -1353,6 +1358,53 @@ pub fn card_header(
     if hdr.hovered() && !over_switch {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+}
+
+/// 折叠动画：状态变化时在 0.18s 内展开/收起
+///
+/// - 完全展开时正常布局，并把内容高度记进 `measured`；
+/// - 动画过程中只按 `measured * anim` 揭示并裁剪，下一帧接着算；
+/// - 完全收起不占位。
+///
+/// 注意：调用方把内容（含它前面的间距）放进 `add` 里，这样间距也一起动画。
+pub fn animated_section(
+    ui: &mut Ui,
+    id: egui::Id,
+    open: bool,
+    measured: &mut f32,
+    add: impl FnOnce(&mut Ui),
+) {
+    let anim = ui.ctx().animate_bool_with_time(id, open, 0.18);
+    if anim <= 0.001 {
+        return;
+    }
+    let w = ui.available_width();
+    let top = ui.cursor().min;
+    if anim > 0.999 {
+        add(ui);
+        let h = (ui.cursor().min.y - top.y).max(0.0);
+        if h > 0.0 {
+            *measured = h;
+        }
+        return;
+    }
+    let full = measured.max(24.0);
+    let reveal = (full * anim).max(1.0);
+    let saved_clip = ui.clip_rect();
+    ui.set_clip_rect(Rect::from_min_size(top, Vec2::new(w, reveal.min(full))));
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_size(top, Vec2::new(w, full)))
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            ui.set_width(w);
+            ui.set_max_width(w);
+            add(ui);
+        },
+    );
+    ui.set_clip_rect(saved_clip);
+    ui.advance_cursor_after_rect(Rect::from_min_size(top, Vec2::new(w, reveal)));
+    ui.ctx().request_repaint();
 }
 
 /// 方形图标按钮（可带激活态）：预览工具条、队列工具栏用
@@ -1391,7 +1443,14 @@ pub fn ghost_button_small(ui: &mut Ui, label: &str, p: Palette) -> Response {
     let g = ui
         .painter()
         .layout_no_wrap(label.to_owned(), theme::font(12.0), fg);
-    centered_text(ui, rect, &g, fg);
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - g.size().x * 0.5,
+            rect.center().y - g.size().y * 0.5 + 1.0,
+        ),
+        g,
+        fg,
+    );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
