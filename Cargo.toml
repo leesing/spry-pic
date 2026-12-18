@@ -1,6 +1,6 @@
 [package]
 name = "sprypic"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 description = "SpryPic（轻捷）— 本地批量图片压缩工具（egui + eframe）"
 license = "MIT"
@@ -71,6 +71,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_Registry",
+    "Win32_Globalization",
 ] }
 # DirectWrite 绑定：自己写 GlyphRasterizer，让文字走系统的字形栅格化路径。
 # windows-sys 不含 Win32_Graphics_DirectWrite（它只覆盖 Win32 API 的一部分），

@@ -28,6 +28,8 @@
 //! 级别 10 再往上，时间翻 2~4 倍只换 2%~6% 体积，不值。
 
 use image::{DynamicImage, GenericImageView};
+
+use crate::i18n::{t, tf};
 use palette::Srgb;
 use quantette::{
     dither::FloydSteinberg, ImageRef, PaletteBuf, PaletteSize, Pipeline, QuantizeMethod,
@@ -91,7 +93,7 @@ pub fn encode(img: &DynamicImage, quality: u8) -> Result<Encoded, String> {
 pub fn encode_lossless(img: &DynamicImage) -> Result<Vec<u8>, String> {
     let (w, h, color, depth, data) = planes(img);
     let raw = oxipng::RawImage::new(w, h, color, depth, data)
-        .map_err(|e| format!("PNG 编码失败：{e}"))?;
+        .map_err(|e| tf("PNG 编码失败：{}", &[&e]))?;
 
     let mut opts = options(&[
         oxipng::FilterStrategy::NONE,
@@ -100,7 +102,7 @@ pub fn encode_lossless(img: &DynamicImage) -> Result<Vec<u8>, String> {
     // 全透明像素的 RGB 也留着不动，这样「无损」是字面意义上的无损
     opts.optimize_alpha = false;
     raw.create_optimized_png(&opts)
-        .map_err(|e| format!("PNG 编码失败：{e}"))
+        .map_err(|e| tf("PNG 编码失败：{}", &[&e]))
 }
 
 /// 有损档：量化到 `colors` 色调色板。
@@ -110,7 +112,7 @@ pub fn encode_palette(img: &DynamicImage, colors: u16) -> Result<Encoded, String
     let raw = rgba.as_raw();
     let n = (w as usize) * (h as usize);
     if n == 0 {
-        return Err(String::from("图片尺寸为 0，无法编码"));
+        return Err(String::from(t("图片尺寸为 0，无法编码")));
     }
 
     // 带透明的图必须把 alpha 也算进预算：调色板每项只能带一个 alpha 值，
@@ -133,7 +135,7 @@ pub fn encode_palette(img: &DynamicImage, colors: u16) -> Result<Encoded, String
         .collect();
     let palette = crate::quant::median_cut(&rgb, k);
     if palette.is_empty() {
-        return Err(String::from("PNG 量化失败：算不出调色板"));
+        return Err(String::from(t("PNG 量化失败：算不出调色板")));
     }
     let palette_buf = PaletteBuf::new(
         palette
@@ -141,10 +143,10 @@ pub fn encode_palette(img: &DynamicImage, colors: u16) -> Result<Encoded, String
             .map(|c| Srgb::new(c[0], c[1], c[2]))
             .collect(),
     )
-    .map_err(|e| format!("PNG 量化失败：{e}"))?;
+    .map_err(|e| tf("PNG 量化失败：{}", &[&e]))?;
 
     let view =
-        ImageRef::new(w, h, rgb.as_slice()).map_err(|e| format!("PNG 量化失败：{e}"))?;
+        ImageRef::new(w, h, rgb.as_slice()).map_err(|e| tf("PNG 量化失败：{}", &[&e]))?;
     let indexed = Pipeline::new()
         .palette_size(PaletteSize::from_u16_clamped(palette_buf.len() as u16))
         .ditherer(FloydSteinberg::with_error_diffusion(DITHER_DIFFUSION).unwrap_or_else(FloydSteinberg::new))
@@ -155,7 +157,7 @@ pub fn encode_palette(img: &DynamicImage, colors: u16) -> Result<Encoded, String
     let pal = indexed.palette();
     let idx = indexed.indices();
     if pal.is_empty() || idx.len() != n {
-        return Err(String::from("PNG 量化失败：量化器没有返回结果"));
+        return Err(String::from(t("PNG 量化失败：量化器没有返回结果")));
     }
 
     // 量化器给出的调色板里可能有从没被用上的项，剪掉并把索引压紧
@@ -216,7 +218,7 @@ fn encode_indexed(
         oxipng::BitDepth::Eight,
         indices,
     )
-    .map_err(|e| format!("PNG 编码失败：{e}"))?;
+    .map_err(|e| tf("PNG 编码失败：{}", &[&e]))?;
 
     // 索引色只有「不滤波」一种合理选择：索引值本身没有空间相关性，
     // 对它做 Sub/Paeth 只会把可压缩的重复模式打散
@@ -224,7 +226,7 @@ fn encode_indexed(
     // 这一档本来就有损，全透明像素的 RGB 随便改，能再省一点
     opts.optimize_alpha = true;
     raw.create_optimized_png(&opts)
-        .map_err(|e| format!("PNG 编码失败：{e}"))
+        .map_err(|e| tf("PNG 编码失败：{}", &[&e]))
 }
 
 /// 颜色本来就够少时的精确路径：把真实颜色直接列成调色板，一个像素都不改。

@@ -5,6 +5,12 @@
 
 use std::path::PathBuf;
 
+use crate::i18n::t;
+
+/// 「保存到原图同目录」的哨兵值。它是写进配置文件的协议值，不能随界面语言变；
+/// 显示给人看时用 `t(OUT_SAME_DIR)`。
+pub const OUT_SAME_DIR: &str = "与原图同目录";
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ItemStatus {
     Pending,
@@ -17,11 +23,11 @@ pub enum ItemStatus {
 impl ItemStatus {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Pending => "待处理",
-            Self::Working => "处理中",
-            Self::Done => "完成",
-            Self::Skipped => "已跳过",
-            Self::Failed => "失败",
+            Self::Pending => t("待处理"),
+            Self::Working => t("处理中"),
+            Self::Done => t("完成"),
+            Self::Skipped => t("已跳过"),
+            Self::Failed => t("失败"),
         }
     }
 }
@@ -109,9 +115,9 @@ pub enum CompressMode {
 impl CompressMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::KeepDetail => "保持清晰",
-            Self::Smaller => "文件更小",
-            Self::TargetSize => "指定大小",
+            Self::KeepDetail => t("保持清晰"),
+            Self::Smaller => t("文件更小"),
+            Self::TargetSize => t("指定大小"),
         }
     }
 }
@@ -130,7 +136,7 @@ pub enum OutFormat {
 impl OutFormat {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Keep => "保持原格式",
+            Self::Keep => t("保持原格式"),
             Self::Jpeg => "JPEG",
             Self::Png => "PNG",
             Self::Webp => "WebP",
@@ -156,9 +162,9 @@ pub enum ResizeMode {
 impl ResizeMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Pixels => "按像素",
-            Self::Percent => "按百分比",
-            Self::LongEdge => "按长边",
+            Self::Pixels => t("按像素"),
+            Self::Percent => t("按百分比"),
+            Self::LongEdge => t("按长边"),
         }
     }
 
@@ -184,19 +190,19 @@ pub enum PxMode {
 impl PxMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Contain => "框内适配",
-            Self::Width => "统一宽度",
-            Self::Height => "统一高度",
-            Self::Exact => "精确宽高",
+            Self::Contain => t("框内适配"),
+            Self::Width => t("统一宽度"),
+            Self::Height => t("统一高度"),
+            Self::Exact => t("精确宽高"),
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
-            Self::Contain => "缩进 宽×高 的框内，比例不变，整张都能放下",
-            Self::Width => "宽度统一为设定值，高度按每张各自比例算",
-            Self::Height => "高度统一为设定值，宽度按每张各自比例算",
-            Self::Exact => "宽高都按设定值，比例不同的图会被拉伸",
+            Self::Contain => t("缩进 宽×高 的框内，比例不变，整张都能放下"),
+            Self::Width => t("宽度统一为设定值，高度按每张各自比例算"),
+            Self::Height => t("高度统一为设定值，宽度按每张各自比例算"),
+            Self::Exact => t("宽高都按设定值，比例不同的图会被拉伸"),
         }
     }
 
@@ -222,9 +228,9 @@ pub enum Conflict {
 impl Conflict {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Suffix => "加后缀另存",
-            Self::Overwrite => "覆盖原图",
-            Self::Skip => "跳过同名",
+            Self::Suffix => t("加后缀另存"),
+            Self::Overwrite => t("覆盖原图"),
+            Self::Skip => t("跳过同名"),
         }
     }
 
@@ -261,8 +267,8 @@ pub enum Naming {
 impl Naming {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Keep => "原文件名",
-            Self::FolderSeq => "文件夹名+序号",
+            Self::Keep => t("原文件名"),
+            Self::FolderSeq => t("文件夹名+序号"),
         }
     }
 
@@ -381,7 +387,7 @@ impl Default for Settings {
             long_edge: 1920,
             no_upscale: true,
             sharpen: true,
-            out_dir: String::from("与原图同目录"),
+            out_dir: String::from(OUT_SAME_DIR),
             conflict: Conflict::Suffix,
             naming: Naming::Keep,
             suffix: String::from("_min"),

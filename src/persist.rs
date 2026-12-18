@@ -16,6 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::i18n::{t, tf, LangChoice};
 use crate::model::*;
 
 const APP_DIR: &str = "SpryPic";
@@ -82,29 +83,29 @@ impl Profile {
     /// 一句话摘要，显示在预设下拉里，不用点进去就知道大概是什么参数
     pub fn summary(&self) -> String {
         let fmt = match self.format {
-            OutFormat::Keep => "原格式",
+            OutFormat::Keep => t("原格式"),
             OutFormat::Jpeg => "JPEG",
             OutFormat::Png => "PNG",
             OutFormat::Webp => "WebP",
             OutFormat::Avif => "AVIF",
         };
         let comp = match self.mode {
-            CompressMode::KeepDetail => String::from("保持清晰"),
-            CompressMode::Smaller => format!("质量 {}", self.quality),
+            CompressMode::KeepDetail => String::from(t("保持清晰")),
+            CompressMode::Smaller => tf("质量 {}", &[&self.quality]),
             CompressMode::TargetSize => format!("≤ {} KB", self.target_kb),
         };
         let size = if !self.resize_on {
-            String::from("不改尺寸")
+            String::from(t("不改尺寸"))
         } else {
             match self.resize_mode {
                 ResizeMode::Pixels => match self.px_mode {
-                    PxMode::Contain => format!("{}×{} 以内", self.width, self.height),
-                    PxMode::Width => format!("宽 {}", self.width),
-                    PxMode::Height => format!("高 {}", self.height),
+                    PxMode::Contain => tf("{}×{} 以内", &[&self.width, &self.height]),
+                    PxMode::Width => tf("宽 {}", &[&self.width]),
+                    PxMode::Height => tf("高 {}", &[&self.height]),
                     PxMode::Exact => format!("{}×{}", self.width, self.height),
                 },
                 ResizeMode::Percent => format!("{}%", self.percent),
-                ResizeMode::LongEdge => format!("长边 {}", self.long_edge),
+                ResizeMode::LongEdge => tf("长边 {}", &[&self.long_edge]),
             }
         };
         format!("{fmt} · {comp} · {size}")
@@ -143,6 +144,8 @@ pub struct Store {
     pub accent: Accent,
     /// 界面字体：空串 = 内置 HarmonyOS Sans SC，否则是系统字体族名
     pub font: String,
+    /// 界面语言偏好：跟随系统 / 简体中文 / English
+    pub lang: LangChoice,
     /// 最近一次落盘的参数，同时也是「有没有未保存改动」的比较基准
     pub settings: Settings,
     /// 用户自己存的预设
@@ -155,6 +158,7 @@ impl Default for Store {
             theme: ThemeMode::System,
             accent: Accent::System,
             font: String::new(),
+            lang: LangChoice::System,
             settings: Settings::default(),
             custom: Vec::new(),
         }
@@ -224,7 +228,7 @@ pub fn save_session(items: &[SessionItem]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    fs::write(&path, text).map_err(|e| format!("写入会话失败：{e}"))
+    fs::write(&path, text).map_err(|e| tf("写入会话失败：{}", &[&e]))
 }
 
 /// 读会话。源文件已经不在了的条目直接丢掉。
@@ -369,19 +373,19 @@ pub fn builtin_presets() -> Vec<Preset> {
 
     vec![
         Preset {
-            name: String::from("网页发布"),
+            name: String::from(t("网页发布")),
             profile: Profile::of(&web),
         },
         Preset {
-            name: String::from("微信推送"),
+            name: String::from(t("微信推送")),
             profile: Profile::of(&wechat),
         },
         Preset {
-            name: String::from("邮件 ≤500KB"),
+            name: String::from(t("邮件 ≤500KB")),
             profile: Profile::of(&mail),
         },
         Preset {
-            name: String::from("只压体积"),
+            name: String::from(t("只压体积")),
             profile: Profile::of(&shrink),
         },
     ]
@@ -442,7 +446,7 @@ fn parse(text: &str) -> Store {
         if sections.is_empty() {
             sections.push((String::from("last"), Vec::new()));
         }
-        let last = sections.last_mut().expect("刚 push 过");
+        let last = sections.last_mut().expect("section was just pushed");
         last.1.push((k.trim().to_string(), v.trim().to_string()));
     }
 
@@ -466,6 +470,7 @@ fn parse(text: &str) -> Store {
                     "accent" => accent = Accent::of_key(v),
                     // 字体族名原样存（可能带空格和中文），不 trim 内部
                     "font" => store.font = v.trim().to_string(),
+                    "lang" => store.lang = LangChoice::of_key(v),
                     _ => apply_env(&mut s, k, v),
                 }
             }
@@ -628,21 +633,24 @@ pub fn save(store: &Store) -> Result<(), String> {
             return Ok(());
         }
     }
-    Err(format!(
-        "{first_err} · 目标 {}（候选位置都试过了：{}）",
-        first.display(),
-        config_candidates()
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join("、")
+    Err(tf(
+        "{} · 目标 {}（候选位置都试过了：{}）",
+        &[
+            &first_err,
+            &first.display(),
+            &config_candidates()
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(t("、")),
+        ],
     ))
 }
 
 pub fn save_to(path: &Path, store: &Store) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
-            fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+            fs::create_dir_all(dir).map_err(|e| tf("创建配置目录失败：{}", &[&e]))?;
         }
     }
 
@@ -671,7 +679,7 @@ pub fn save_to(path: &Path, store: &Store) -> Result<(), String> {
     // 先写临时文件再改名，避免写到一半断电留下半个配置
     if let Err(e) = fs::write(&tmp, render(store).as_bytes()) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("写入配置失败：{e}"));
+        return Err(tf("写入配置失败：{}", &[&e]));
     }
 
     // 杀软 / 索引服务会短暂占着刚写完的文件，重试几次再退回复制覆盖
@@ -693,7 +701,7 @@ pub fn save_to(path: &Path, store: &Store) -> Result<(), String> {
         Err(e) => {
             let _ = fs::remove_file(&tmp);
             let _ = last;
-            Err(format!("替换配置失败：{e}"))
+            Err(tf("替换配置失败：{}", &[&e]))
         }
     }
 }
@@ -702,14 +710,18 @@ pub fn save_to(path: &Path, store: &Store) -> Result<(), String> {
 fn render(store: &Store) -> String {
     let s = &store.settings;
     let mut out = String::new();
-    out.push_str("# SpryPic 设置\n");
-    out.push_str("# 这个文件由程序自动维护，也可以手动改；删掉它就恢复出厂设置。\n");
-    out.push_str("# 「重名时 = 覆盖原图」属于危险操作，永远不会被写在这里。\n\n");
+    out.push_str(t("# SpryPic 设置"));
+    out.push('\n');
+    out.push_str(t("# 这个文件由程序自动维护，也可以手动改；删掉它就恢复出厂设置。"));
+    out.push('\n');
+    out.push_str(t("# 「重名时 = 覆盖原图」属于危险操作，永远不会被写在这里。"));
+    out.push_str("\n\n");
 
     out.push_str("[last]\n");
     out.push_str(&format!("theme={}\n", store.theme.key()));
     out.push_str(&format!("accent={}\n", store.accent.key()));
     out.push_str(&format!("font={}\n", store.font.trim()));
+    out.push_str(&format!("lang={}\n", store.lang.key()));
     for (k, v) in Profile::of(s).kv() {
         out.push_str(&format!("{k}={v}\n"));
     }
@@ -847,6 +859,7 @@ mod tests {
         store.settings.naming = Naming::FolderSeq;
         store.settings.suffix = String::from("_small");
         store.settings.concurrency = 7;
+        store.lang = LangChoice::En;
         store.custom.push(Preset {
             name: String::from("我的常用"),
             profile: Profile::of(&store.settings),
@@ -872,6 +885,7 @@ mod tests {
         assert_eq!(back.settings.naming, Naming::FolderSeq);
         assert_eq!(back.settings.suffix, "_small");
         assert_eq!(back.settings.concurrency, 7);
+        assert_eq!(back.lang, LangChoice::En);
         assert_eq!(back.custom.len(), 1);
         assert_eq!(back.custom[0].name, "我的常用");
         assert_eq!(back.custom[0].profile, Profile::of(&store.settings));

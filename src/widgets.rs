@@ -19,6 +19,7 @@ pub const R_SM: f32 = 6.0;
 pub const R_MD: f32 = 8.0;
 pub const R_LG: f32 = 12.0;
 
+use crate::i18n::{t, tf};
 use crate::icons::Icon;
 use crate::theme::{self, Palette};
 
@@ -398,11 +399,11 @@ pub fn status_dot(ui: &mut Ui, fg: Color32, bg: Color32, icon: Option<Icon>) -> 
 pub fn format_desc(f: crate::model::OutFormat) -> &'static str {
     use crate::model::OutFormat as F;
     match f {
-        F::Keep => "跟随原图格式：JPEG 仍是 JPEG，PNG 仍是 PNG",
-        F::Jpeg => "JPEG 体积小、兼容性最好，适合照片",
-        F::Png => "PNG 无损 + 透明通道，适合图标、截图",
-        F::Webp => "WebP 比 JPEG 小 25%~35%，现代软件都支持",
-        F::Avif => "AVIF 体积最小，目前还没接入编码器",
+        F::Keep => t("跟随原图格式：JPEG 仍是 JPEG，PNG 仍是 PNG"),
+        F::Jpeg => t("JPEG 体积小、兼容性最好，适合照片"),
+        F::Png => t("PNG 无损 + 透明通道，适合图标、截图"),
+        F::Webp => t("WebP 比 JPEG 小 25%~35%，现代软件都支持"),
+        F::Avif => t("AVIF 体积最小，目前还没接入编码器"),
     }
 }
 
@@ -558,8 +559,10 @@ pub fn segmented_sized<T: PartialEq + Copy>(
         StrokeKind::Inside,
     );
 
-    // id 里带上标签文字：同一个面板里会有好几组分段控件（主题、压缩方式…），
-    // 只用序号的话 id 会撞车，后注册的那组会把点击全抢走
+    // 同屏可能有好几组分段控件（主题、语言、压缩方式…）：id 不能只靠标签文字/序号，
+    // 否则两组首项都叫「跟随系统」时交互区与高亮动画 id 会撞车（点一组另一组跟着动）。
+    // 用控件自身矩形的位置 + 选项数做 group，天然区分不同实例。
+    let group = (rect.left().to_bits(), rect.top().to_bits(), options.len());
     let mut clicked = None;
     let mut cells = Vec::with_capacity(options.len());
     for (i, (val, label)) in options.iter().enumerate() {
@@ -567,7 +570,7 @@ pub fn segmented_sized<T: PartialEq + Copy>(
             Pos2::new(rect.left() + i as f32 * cell_w, rect.top()),
             Vec2::new(cell_w, height),
         );
-        let resp = ui.interact(cell, ui.scope_id().with((label, i)), Sense::click());
+        let resp = ui.interact(cell, ui.scope_id().with(("seg-cell", group, i)), Sense::click());
         if resp.clicked() {
             clicked = Some(*val);
         }
@@ -583,7 +586,7 @@ pub fn segmented_sized<T: PartialEq + Copy>(
     }
 
     if let Some(idx) = options.iter().position(|(v, _)| *v == current) {
-        let id = ui.scope_id().with(("seg-highlight", options[0].1, options.len()));
+        let id = ui.scope_id().with(("seg-highlight", group));
         let pos = ui
             .ctx()
             .animate_value_with_time(id, idx as f32, 0.14);
@@ -737,7 +740,7 @@ pub fn logo(ui: &egui::Ui, rect: Rect) {
     static TEX: OnceLock<egui::TextureHandle> = OnceLock::new();
     let tex = TEX.get_or_init(|| {
         const PNG: &[u8] = include_bytes!("../assets/icon-256.png");
-        let img = image::load_from_memory(PNG).expect("图标读取失败").to_rgba8();
+        let img = image::load_from_memory(PNG).expect("icon asset failed to decode").to_rgba8();
         let (w, h) = (img.width(), img.height());
         let color =
             egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img);
@@ -1118,13 +1121,16 @@ pub fn compare_view(
 
             // ---- 底部操作提示（居中）----
             let tip = if busy {
-                String::from("处理中…")
+                String::from(t("处理中…"))
             } else if *zoom > 1.001 {
-                format!("滚轮缩放 · 拖动平移 · {:.1}×  ·  双击复位", *zoom)
+                tf(
+                    "滚轮缩放 · 拖动平移 · {}×  ·  双击复位",
+                    &[&format!("{:.1}", *zoom)],
+                )
             } else if single {
-                String::from("滚轮缩放查看细节")
+                String::from(t("滚轮缩放查看细节"))
             } else {
-                String::from("滚轮缩放 · 拖动平移 · 拖动中间线对比")
+                String::from(t("滚轮缩放 · 拖动平移 · 拖动中间线对比"))
             };
             let galley = ui
                 .painter()
@@ -1167,7 +1173,7 @@ pub fn compare_view(
             .collect();
         ui.painter().add(egui::Shape::line(pts, Stroke::new(3.0, Color32::WHITE)));
         let g = ui.painter().layout_no_wrap(
-            String::from("处理中…"),
+            String::from(crate::i18n::t("处理中…")),
             theme::font(13.0),
             Color32::WHITE,
         );
@@ -1478,17 +1484,17 @@ pub fn drop_zone(ui: &mut Ui, width: f32, height: f32, large: bool, p: Palette) 
         StrokeKind::Inside,
     );
     let g1 = ui.painter().layout_no_wrap(
-        String::from("拖入图片或文件夹"),
+        String::from(t("拖入图片或文件夹")),
         theme::bold_font(if large { 19.0 } else { 13.5 }),
         p.text,
     );
     let g2 = ui.painter().layout_no_wrap(
-        String::from("或点击选择文件"),
+        String::from(t("或点击选择文件")),
         theme::font(if large { 14.0 } else { 12.0 }),
         p.text_dim,
     );
     let g3 = ui.painter().layout_no_wrap(
-        String::from("支持 JPG / PNG / WebP / GIF / BMP / TIFF"),
+        String::from(t("支持 JPG / PNG / WebP / GIF / BMP / TIFF")),
         theme::font(if large { 13.0 } else { 12.0 }),
         p.text_dim,
     );
@@ -1811,7 +1817,7 @@ pub fn accent_picker(
                         );
                         ui.add_space(22.0);
                         ui.label(
-                            egui::RichText::new("十六进制")
+                            egui::RichText::new(t("十六进制"))
                                 .size(12.0)
                                 .color(p.text_dim),
                         );

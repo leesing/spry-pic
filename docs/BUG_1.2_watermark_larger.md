@@ -40,3 +40,32 @@
 - `src/encode.rs`：`run_at` / `save` 里的「不压大就沿用原文件」判断（守卫 `wm_on || wm_only`）
 - `src/watermark.rs`：水印绘制（中间图格式 / 质量）
 - `src/main.rs`：`Settings.quality`（0–100，100 = 无损）与压缩模式（KeepDetail / Smaller / TargetSize）
+
+## 结论与修复（2026-12-18，已随 1.3.0 发布）
+
+**实测确认的根因比上面怀疑的更直接**：`run_at` 的「只加水印」分支把质量写死成 100
+（`match fmt { Png => 100, _ => 100 }`，两臂一样），而 `encode_full` 在 `quality >= 88`
+时切 4:4:4 色度——任何 JPEG/WebP 只加水印都会被按接近最高档重编，体积普遍翻几倍；
+`wm_on`（压缩 + 水印）在 q95 时同样撞上 4:4:4，且 1070–1074 行的「不压大」守卫把
+`wm_on || wm_only` 排除了，涨体积没有任何兜底。
+
+**修复**（`src/encode.rs`）：
+
+- 新增 `encode_wm_budget(img, fmt, start_q, floor_q, budget)`：先按 `start_q` 编一版，
+  超过 `budget` 就在 `[floor_q, start_q)` 找装得下的最高质量（复用 `search_best`，
+  JPEG 88 以上的 4:4:4 档在首探失败后直接跳过，省一次编码）；连 `floor_q` 都装不下时
+  交出最小的那版并在 `note` 里写明「仍略大于原图」。
+- `wm_only`：`start_q = 90`（PNG 仍为无损 100）、`floor_q = 50`，预算 = 原图体积 − EXIF 预留。
+- `wm_on` + 同格式 + 未缩放：先按用户质量编，超过原图才回退，`floor_q = 70`；
+  结果说明写清「质量从 X 自动降到 Y」。
+- PNG 不做质量回退（低于 100 就变成调色板量化，违背档位语义），装不下只写说明。
+- `search_best` 顺带修正：补探最低档仍装不下时，把「最小的一版」换成这一版
+  （之前保留的是循环里最后探到的较高参数版）。
+
+**回归测试**（`src/encode.rs` 测试模块）：
+
+- `watermark_only_jpeg_does_not_inflate`：480×320 q82 JPEG 只加水印，输出 ≤ 原图、质量 ≥ 75
+- `watermark_compress_high_quality_does_not_inflate`：q78 JPEG + q95 压缩 + 水印，输出 ≤ 原图、质量回退到 [70, 95)
+- `plain_compress_still_keeps_original_bytes`：无水印守卫不受影响，仍原样沿用原文件字节
+- `watermark_budget_reports_when_floor_still_exceeds`：预算极小时交出最低质量并注明
+- `watermark_only_png_stays_lossless`：PNG 只加水印仍为无损档（quality 100 / colors None）且水印确实写进像素

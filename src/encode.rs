@@ -20,7 +20,8 @@ use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageDecoder};
 
 use crate::exif::{Container, Exif};
-use crate::model::{clean_suffix, Naming};
+use crate::i18n::{t, tf};
+use crate::model::{clean_suffix, Naming, OUT_SAME_DIR};
 use crate::model::{target_dims, CompressMode, Conflict, OutFormat, Settings};
 use crate::png;
 
@@ -71,13 +72,13 @@ fn resolve_format(src: &Path, want: OutFormat) -> Result<(Format, Option<String>
         OutFormat::Png => (Format::Png, None),
         OutFormat::Webp => (Format::Webp, None),
         OutFormat::Avif => {
-            return Err(String::from("AVIF 编码尚未接入，请换 JPEG / PNG / WebP"))
+            return Err(String::from(t("AVIF 编码尚未接入，请换 JPEG / PNG / WebP")))
         }
         OutFormat::Keep => match source_format(src) {
             Some(f) => (f, None),
             None => (
                 Format::Png,
-                Some(String::from("该格式不支持直接写回，已转为 PNG")),
+                Some(String::from(t("该格式不支持直接写回，已转为 PNG"))),
             ),
         },
     })
@@ -111,20 +112,20 @@ struct Encoded {
 // ---------------------------------------------------------------- 解码
 
 fn decode(src: &Path) -> Result<DynamicImage, String> {
-    let reader = image::ImageReader::open(src).map_err(|e| format!("打不开文件：{e}"))?;
+    let reader = image::ImageReader::open(src).map_err(|e| tf("打不开文件：{}", &[&e]))?;
     let reader = reader
         .with_guessed_format()
-        .map_err(|e| format!("无法识别格式：{e}"))?;
+        .map_err(|e| tf("无法识别格式：{}", &[&e]))?;
     let mut decoder = reader
         .into_decoder()
-        .map_err(|e| format!("初始化解码器失败：{e}"))?;
+        .map_err(|e| tf("初始化解码器失败：{}", &[&e]))?;
 
     // 手机拍的竖图靠 EXIF 记方向，像素本身是横的，这里摆正再处理
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
 
-    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| format!("解码失败：{e}"))?;
+    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| tf("解码失败：{}", &[&e]))?;
     img.apply_orientation(orientation);
     Ok(img)
 }
@@ -303,12 +304,12 @@ fn encode_jpeg(img: &DynamicImage, quality: u8, use_444: bool) -> Result<Vec<u8>
     };
     let (w, h) = (img.width(), img.height());
     if w > 65500 || h > 65500 {
-        return Err(String::from("尺寸超出 JPEG 上限（65500 px）"));
+        return Err(String::from(t("尺寸超出 JPEG 上限（65500 px）")));
     }
     let q = quality.clamp(1, 100);
     jpeg_builder(q, use_444)
         .encode_rgb(rgb.as_ref(), w, h)
-        .map_err(|e| format!("JPEG 编码失败：{e}"))
+        .map_err(|e| tf("JPEG 编码失败：{}", &[&e]))
 }
 
 /// mozjpeg 的 progressive 平衡档：trellis 量化 + 两遍优化霍夫曼 + 过冲去振铃，
@@ -341,7 +342,7 @@ fn encode_webp(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
     };
 
     if size == 0 || out.is_null() {
-        return Err(String::from("WebP 编码失败"));
+        return Err(String::from(t("WebP 编码失败")));
     }
     let bytes = unsafe { std::slice::from_raw_parts(out, size).to_vec() };
     unsafe { libwebp_sys::WebPFree(out as *mut std::ffi::c_void) };
@@ -474,12 +475,13 @@ where
         n = next;
     }
 
-    // 一直没命中说明连最低参数都超标；补一次，好让缩尺寸用真实的起点
+    // 一直没命中说明连最低参数都超标；补一次，好让缩尺寸 / 体积回退拿到真实的起点
     if hit.is_none() && !tried.contains(&lo) {
         let probe = enc(lo)?;
         if probe.bytes.len() as u64 <= target {
             hit = Some(probe);
-        } else if smallest.is_none() {
+        } else if smallest.as_ref().is_none_or(|p| p.param > lo) {
+            // 补的这一版比之前留下的「最小」还小（参数最低），换它当兜底
             smallest = Some(probe);
         }
     }
@@ -557,7 +559,7 @@ fn fit_target_lossy(img: DynamicImage, fmt: Format, target: u64) -> Result<Encod
         };
         let next = next_dims(w, h, target, p.bytes.len());
         last = Some(p);
-        note = Some(String::from("已缩小长宽以贴近目标体积"));
+        note = Some(String::from(t("已缩小长宽以贴近目标体积")));
         match next {
             Some((nw, nh)) => cur = cur.resize_exact(nw, nh, FilterType::Lanczos3),
             None => break,
@@ -621,10 +623,10 @@ fn fit_target_png(img: DynamicImage, target: u64) -> Result<Encoded, String> {
                 colors: None,
                 dims: (w, h),
             }));
-            note = Some(String::from("已缩小长宽以贴近目标体积"));
+            note = Some(String::from(t("已缩小长宽以贴近目标体积")));
         } else {
             // 只超出一点点：缩 10% 出头的边长肉眼几乎看不出，画质保住无损
-            note = Some(String::from("已略微缩小长宽，画质仍为无损"));
+            note = Some(String::from(t("已略微缩小长宽，画质仍为无损")));
             last = Some(Probe {
                 bytes: lossless,
                 param: 100,
@@ -760,7 +762,7 @@ fn output_path(
     dims: (u32, u32),
 ) -> Result<(PathBuf, bool), String> {
     let raw_dir = s.out_dir.trim();
-    let dir = if raw_dir.is_empty() || raw_dir == "与原图同目录" {
+    let dir = if raw_dir.is_empty() || raw_dir == OUT_SAME_DIR {
         src.parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."))
@@ -768,7 +770,7 @@ fn output_path(
         PathBuf::from(raw_dir)
     };
     if !dir.exists() {
-        fs::create_dir_all(&dir).map_err(|e| format!("创建输出目录失败：{e}"))?;
+        fs::create_dir_all(&dir).map_err(|e| tf("创建输出目录失败：{}", &[&e]))?;
     }
 
     let stem = src
@@ -910,31 +912,133 @@ fn dir_writable(dir: &Path) -> bool {
 
 /// 把「os error 5」翻译成用户能动手排查的一句话
 fn write_error(dir: &Path, path: &Path, e: &std::io::Error) -> String {
-    let mut msg = format!("写入失败：{e} · 目标 {}", path.display());
+    let mut msg = tf("写入失败：{} · 目标 {}", &[&e, &path.display()]);
     if e.kind() == std::io::ErrorKind::PermissionDenied {
-        msg.push_str(&format!(" · 输出目录 {}", dir.display()));
+        msg.push_str(&tf(" · 输出目录 {}", &[&dir.display()]));
         if !dir_writable(dir) {
-            msg.push_str(
+            msg.push_str(t(
                 "（试写探针失败：目录只读、被「受控文件夹访问」拦截，或需要管理员权限；右侧「保存位置」可以换一个目录）",
-            );
+            ));
         } else {
-            msg.push_str("（目录本身可写：可能是同名文件正被别的程序占用，或带只读属性）");
+            msg.push_str(t("（目录本身可写：可能是同名文件正被别的程序占用，或带只读属性）"));
         }
     }
     msg
 }
 
 fn replace_error(dir: &Path, path: &Path, e: &std::io::Error) -> String {
-    let mut msg = format!("替换文件失败：{e} · 目标 {}", path.display());
+    let mut msg = tf("替换文件失败：{} · 目标 {}", &[&e, &path.display()]);
     if e.kind() == std::io::ErrorKind::PermissionDenied {
-        msg.push_str(&format!(" · 输出目录 {}", dir.display()));
+        msg.push_str(&tf(" · 输出目录 {}", &[&dir.display()]));
         if !dir_writable(dir) {
-            msg.push_str("（目录不可写：检查只读属性 / 受控文件夹访问 / 权限）");
+            msg.push_str(t("（目录不可写：检查只读属性 / 受控文件夹访问 / 权限）"));
         } else {
-            msg.push_str("（目标文件可能正被占用或带只读属性）");
+            msg.push_str(t("（目标文件可能正被占用或带只读属性）"));
         }
     }
     msg
+}
+
+// ---------------------------------------------------------------- 带水印的体积兜底
+
+/// 带水印 + 压缩：为不超过原图回退质量时，最多降到这一档
+const WM_COMPRESS_FLOOR_Q: u8 = 70;
+/// 只加水印：原图本身可能压得很紧，回退下限放宽到 50
+const WM_ONLY_FLOOR_Q: u8 = 50;
+
+/// 带水印的图必须重编码（水印得写进像素），没法像无水印那样直接沿用原文件字节。
+/// 所以「不比原图大」只能靠质量回退来守：
+///
+/// - 先按 `start_q` 编一版；不超过 `budget` 就直接用，正常情况只编这一次；
+/// - 超了就在 `[floor_q, start_q)` 里找装得下的最高质量（体积随质量单调，走 `search_best`）；
+/// - 连 `floor_q` 都装不下时交出最小的那版，并在 `note` 里如实说明。
+///
+/// 返回的 `Encoded.quality` 是真正用上的质量，降过质量会写进 `note`。
+/// PNG 不走质量回退：低于 100 就从无损变成调色板量化，与档位语义不符，原样返回并说明。
+fn encode_wm_budget(
+    img: &DynamicImage,
+    fmt: Format,
+    start_q: u8,
+    floor_q: u8,
+    budget: u64,
+) -> Result<Encoded, String> {
+    let start_q = start_q.clamp(1, 100);
+    let floor_q = floor_q.min(start_q);
+    let enc_at = |q: u16| -> Result<Probe, String> {
+        let q = q.clamp(1, 100) as u8;
+        let (bytes, colors) = encode_full(img, fmt, q)?;
+        Ok(Probe {
+            bytes,
+            param: q as u16,
+            colors,
+            dims: img.dimensions(),
+        })
+    };
+
+    let first = enc_at(start_q as u16)?;
+    if first.bytes.len() as u64 <= budget {
+        return Ok(Encoded {
+            bytes: first.bytes,
+            quality: start_q,
+            colors: first.colors,
+            dims: first.dims,
+            note: None,
+        });
+    }
+    if fmt == Format::Png || start_q <= floor_q {
+        return Ok(Encoded {
+            bytes: first.bytes,
+            quality: start_q,
+            colors: first.colors,
+            dims: first.dims,
+            note: Some(String::from(t("带水印后体积略大于原图"))),
+        });
+    }
+
+    // JPEG 88 及以上是 4:4:4 色度档，体积会跳一截：刚才在那一档已经装不下了，
+    // 88 / 89 同样装不下，搜索区间直接从 87 往下，省掉一次白编码。
+    let mut hi = (start_q - 1) as u16;
+    if fmt == Format::Jpeg && start_q >= 88 {
+        hi = hi.min(87);
+    }
+    let lo = floor_q as u16;
+    if lo > hi {
+        return Ok(Encoded {
+            bytes: first.bytes,
+            quality: start_q,
+            colors: first.colors,
+            dims: first.dims,
+            note: Some(String::from(t("带水印后体积略大于原图"))),
+        });
+    }
+
+    let fit = search_best((lo, hi), (lo + hi) / 2, 4, budget, enc_at)?;
+    let (chosen, fits) = match (fit.hit, fit.smallest) {
+        (Some(p), _) => (p, true),
+        (None, Some(p)) => (p, false),
+        (None, None) => {
+            return Ok(Encoded {
+                bytes: first.bytes,
+                quality: start_q,
+                colors: first.colors,
+                dims: first.dims,
+                note: Some(String::from(t("带水印后体积略大于原图"))),
+            })
+        }
+    };
+    let quality = chosen.param as u8;
+    let note = if fits {
+        tf("带水印后为不比原图大，质量从 {} 自动降到 {}", &[&start_q, &quality])
+    } else {
+        tf("带水印后体积仍略大于原图（质量已降到 {}）", &[&quality])
+    };
+    Ok(Encoded {
+        bytes: chosen.bytes,
+        quality,
+        colors: chosen.colors,
+        dims: chosen.dims,
+        note: Some(note),
+    })
 }
 
 // ---------------------------------------------------------------- 单张入口
@@ -966,7 +1070,7 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
             quality: 0,
             colors: None,
             ms: t0.elapsed().as_millis(),
-            note: Some(String::from("同名文件已存在，已跳过")),
+            note: Some(String::from(t("同名文件已存在，已跳过"))),
             skipped: true,
         });
     }
@@ -996,28 +1100,30 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         img
     };
 
+    // 带水印的图必须重新编码（水印要写进像素），没法像无水印那样直接沿用原文件，
+    // 「不比原图大」只能靠质量回退来守。预算扣掉 EXIF 预留，口径和「目标体积」一致。
+    let orig_bytes = src_size(src);
+    let exif_reserve = exif.as_ref().map(|e| e.overhead()).unwrap_or(0);
+    let wm_budget = orig_bytes.saturating_sub(exif_reserve).max(1024);
+
     let enc = if wm_only {
-        // 只加水印：不缩放、不改格式、按最高质量重编码
-        let q: u8 = match fmt {
-            Format::Png => 100,
-            _ => 100,
-        };
-        let (w, h) = img.dimensions();
-        let (bytes, colors) = encode_full(&img, fmt, q)?;
-        Encoded {
-            bytes,
-            quality: q,
-            colors,
-            dims: (w, h),
-            note: Some(String::from("只加水印，不压缩")),
-        }
+        // 只加水印：不缩放、不改格式。质量不写死最高档——原实现一律 q=100（PNG 以外的
+        // 分支也是 100，且 88 以上切 4:4:4），带水印的 JPEG 会被按最高档重编、比原图大几倍。
+        // 现在从 90 起（PNG 仍是无损 100），以「不超过原图体积」反推质量。
+        let start_q = if fmt == Format::Png { 100 } else { 90 };
+        let mut e = encode_wm_budget(&img, fmt, start_q, WM_ONLY_FLOOR_Q, wm_budget)?;
+        e.note = Some(match e.note {
+            Some(n) => tf("只加水印，不压缩；{}", &[&n]),
+            None => String::from(t("只加水印，不压缩")),
+        });
+        e
     } else {
         match s.mode {
         CompressMode::TargetSize => {
             // 原图本身就没超预算：直接沿用原文件，一个像素都不动
             let asked = (s.target_kb as u64) * 1024;
             if source_format(src) == Some(fmt) && !resized && !s.wm_on && src_size(src) <= asked {
-                let original = fs::read(src).map_err(|e| format!("读取原文件失败：{e}"))?;
+                let original = fs::read(src).map_err(|e| tf("读取原文件失败：{}", &[&e]))?;
                 write_atomic(&path, &original)?;
                 return Ok(Outcome {
                     out_path: path,
@@ -1026,25 +1132,29 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
                     quality: 0,
                     colors: None,
                     ms: t0.elapsed().as_millis(),
-                    note: Some(String::from("原图已在目标体积内，直接沿用原文件")),
+                    note: Some(String::from(t("原图已在目标体积内，直接沿用原文件"))),
                     skipped: false,
                 });
             }
             // EXIF 要占几百到几 KB，先把这部分预算扣掉，压完才不会超目标
-            let reserve = exif.as_ref().map(|e| e.overhead()).unwrap_or(0);
+            let reserve = exif_reserve;
             let budget = asked.saturating_sub(reserve).max(1024);
             fit_target(img, fmt, budget)?
         }
         _ => {
             let q = quality_profile(s, fmt);
-            let (w, h) = img.dimensions();
-            let (bytes, colors) = encode_full(&img, fmt, q)?;
-            Encoded {
-                bytes,
-                quality: q,
-                colors,
-                dims: (w, h),
-                note: None,
+            if s.wm_on && source_format(src) == Some(fmt) && !resized {
+                // 压缩 + 水印、原样输出：先按用户质量编，超过原图就回退到装得下的最高质量
+                encode_wm_budget(&img, fmt, q, WM_COMPRESS_FLOOR_Q, wm_budget)?
+            } else {
+                let (bytes, colors) = encode_full(&img, fmt, q)?;
+                Encoded {
+                    bytes,
+                    quality: q,
+                    colors,
+                    dims: img.dimensions(),
+                    note: None,
+                }
             }
         }
         }
@@ -1060,7 +1170,7 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
     if enc.note.is_some() {
         note = enc.note.clone();
     } else if kept_original {
-        note = Some(String::from("原图小于目标尺寸，已保持原样（未放大）"));
+        note = Some(String::from(t("原图小于目标尺寸，已保持原样（未放大）")));
     }
 
     // 「压缩不该把文件搞大」：同格式重建若没占到便宜，就直接沿用原文件
@@ -1074,7 +1184,7 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         && !matches!(s.mode, CompressMode::TargetSize)
         && enc.bytes.len() as u64 >= src_size(src)
     {
-        let original = fs::read(src).map_err(|e| format!("读取原文件失败：{e}"))?;
+        let original = fs::read(src).map_err(|e| tf("读取原文件失败：{}", &[&e]))?;
         if original.len() as u64 <= enc.bytes.len() as u64 {
             write_atomic(&path, &original)?;
             return Ok(Outcome {
@@ -1084,7 +1194,7 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
                 quality: enc.quality,
                 colors: enc.colors,
                 ms: t0.elapsed().as_millis(),
-                note: Some(String::from("重新编码反而更大，已保留原文件")),
+                note: Some(String::from(t("重新编码反而更大，已保留原文件"))),
                 skipped: false,
             });
         }
@@ -1407,7 +1517,12 @@ mod tests {
     /// 照片类样本：平滑底色叠高频噪声。无损压不动、量化压得动，
     /// 才能测出「装不下时先量化」而不是靠结构化的噪声图蒙混过关。
     fn make_photo(path: &Path, w: u32, h: u32) {
-        let img = image::RgbImage::from_fn(w, h, |x, y| {
+        photo_rgb(w, h).save(path).unwrap();
+    }
+
+    /// 照片类像素：渐变底 + 高频噪声，JPEG 压缩比和真实照片接近
+    fn photo_rgb(w: u32, h: u32) -> image::RgbImage {
+        image::RgbImage::from_fn(w, h, |x, y| {
             // 真加噪：用哈希而不是线性同余，否则噪声自己有周期性，
             // PNG 行滤波能把它预言掉，测出来的体积完全不真实
             let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77);
@@ -1421,8 +1536,28 @@ mod tests {
                 f((y * 255 / h.max(1)) as i32 + n / 2),
                 f((((x + y) / 2) % 256) as i32 + n / 3),
             ])
-        });
-        img.save(path).unwrap();
+        })
+    }
+
+    /// 造一张「已经压过」的 JPEG 源图，模拟用户手上现成的照片
+    fn make_jpeg_photo(path: &Path, w: u32, h: u32, q: u8) {
+        let img = photo_rgb(w, h);
+        let mut buf = Vec::new();
+        jpeg_encoder::Encoder::new(&mut buf, q)
+            .encode(img.as_raw(), w as u16, h as u16, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        fs::write(path, buf).unwrap();
+    }
+
+    fn wm_only_settings(dir: &Path) -> Settings {
+        let mut s = Settings::default();
+        s.format = OutFormat::Keep;
+        s.out_dir = dir.display().to_string();
+        s.conflict = Conflict::Suffix;
+        s.wm_only = true;
+        s.wm_text = String::from("SpryPic");
+        s.wm_size = 10;
+        s
     }
 
     /// 只差一点点：缩一点点边长保住无损，别急着量化
@@ -1502,16 +1637,19 @@ mod tests {
         let mut s = Settings::default();
         s.format = OutFormat::Jpeg;
         s.out_dir = dir.display().to_string();
+        // 0.9.4 起文件名走模板：界面选「文件夹名+序号」时会写入这个模板
         s.naming = Naming::FolderSeq;
+        s.name_template = String::from("{foldername}-{index}");
+        s.index_width = 3;
 
         let out1 = run_at(&a, &s, 1).unwrap();
         let out2 = run_at(&b, &s, 2).unwrap();
         assert_eq!(out1.out_path.file_name().unwrap(), "seq_batch-001.jpg");
         assert_eq!(out2.out_path.file_name().unwrap(), "seq_batch-002.jpg");
 
-        // 同一个序号再来一次：不能覆盖，自己往后找
+        // 同一个序号再来一次：不能覆盖，按重名策略（加后缀）另存
         let out3 = run_at(&b, &s, 2).unwrap();
-        assert_eq!(out3.out_path.file_name().unwrap(), "seq_batch-003.jpg");
+        assert_eq!(out3.out_path.file_name().unwrap(), "seq_batch-002-2.jpg");
         assert!(out1.out_path.exists() && out2.out_path.exists() && out3.out_path.exists());
     }
 
@@ -1572,6 +1710,123 @@ mod tests {
 
         let out = run(&src, &s).expect("应当成功");
         assert!(out.out_size <= original_len, "输出不应大于原图");
+    }
+
+    /// 只加水印的 JPEG：原实现按 q=100 + 4:4:4 重编，比原图大几倍；
+    /// 现在从 90 起按「不超过原图」反推质量，输出不得大于原图、质量也不能砸到地板。
+    #[test]
+    fn watermark_only_jpeg_does_not_inflate() {
+        let dir = scratch_dir();
+        let src = dir.join("wm_only_src.jpg");
+        make_jpeg_photo(&src, 480, 320, 82);
+        let original = fs::metadata(&src).unwrap().len();
+
+        let s = wm_only_settings(&dir);
+        let out = run(&src, &s).expect("只加水印应成功");
+        assert_eq!(out.out_dims, (480, 320), "只加水印不改尺寸");
+        assert_eq!(out.out_path.extension().unwrap().to_string_lossy(), "jpg");
+        assert!(
+            out.out_size <= original,
+            "只加水印输出 {} 字节，比原图 {original} 字节还大",
+            out.out_size
+        );
+        assert!(out.quality >= 75, "为了不超原图把质量砸到 {} 了", out.quality);
+        assert!(
+            out.note.as_deref().unwrap_or("").contains("只加水印"),
+            "提示语：{:?}",
+            out.note
+        );
+    }
+
+    /// 压缩 + 水印、质量 95、同格式：这正是 1.2.0 体积涨大的场景。
+    /// 不能沿用原文件（水印得写进去），但必须自动回退质量把体积压回原图以内。
+    #[test]
+    fn watermark_compress_high_quality_does_not_inflate() {
+        let dir = scratch_dir();
+        let src = dir.join("wm95_src.jpg");
+        make_jpeg_photo(&src, 480, 320, 78);
+        let original = fs::metadata(&src).unwrap().len();
+
+        let mut s = wm_only_settings(&dir);
+        s.wm_only = false;
+        s.wm_on = true;
+        s.mode = CompressMode::Smaller;
+        s.quality = 95;
+        s.wm_size = 8;
+
+        let out = run(&src, &s).expect("压缩 + 水印应成功");
+        assert_eq!(out.out_dims, (480, 320));
+        assert!(
+            out.out_size <= original,
+            "带水印 q95 输出 {} 字节，比原图 {original} 字节还大",
+            out.out_size
+        );
+        assert!(out.quality < 95, "应当自动降质量，实际还按 {} 编的", out.quality);
+        assert!(out.quality >= WM_COMPRESS_FLOOR_Q, "质量跌破下限：{}", out.quality);
+        assert!(
+            out.note.as_deref().unwrap_or("").contains("降到"),
+            "降质量要如实写进提示：{:?}",
+            out.note
+        );
+    }
+
+    /// 无水印的常规压缩不走带水印兜底：同格式体积变大仍沿用原文件（原有承诺不动）
+    #[test]
+    fn plain_compress_still_keeps_original_bytes() {
+        let dir = scratch_dir();
+        let src = dir.join("plain_keep_src.jpg");
+        make_jpeg_photo(&src, 480, 320, 60);
+        let original = fs::read(&src).unwrap();
+
+        let mut s = Settings::default();
+        s.format = OutFormat::Keep;
+        s.out_dir = dir.display().to_string();
+        s.conflict = Conflict::Suffix;
+        s.mode = CompressMode::Smaller;
+        s.quality = 98;
+
+        let out = run(&src, &s).expect("应成功");
+        assert_eq!(
+            fs::read(&out.out_path).unwrap(),
+            original,
+            "重编变大时应原样沿用原文件字节"
+        );
+        assert!(
+            out.note.as_deref().unwrap_or("").contains("保留原文件"),
+            "提示语：{:?}",
+            out.note
+        );
+    }
+
+    /// 预算紧到连最低质量都装不下：交最低质量那版，并在 note 里如实说明
+    #[test]
+    fn watermark_budget_reports_when_floor_still_exceeds() {
+        let img = DynamicImage::ImageRgb8(photo_rgb(160, 120));
+        let e = encode_wm_budget(&img, Format::Jpeg, 90, WM_ONLY_FLOOR_Q, 64).expect("编码应成功");
+        assert_eq!(e.quality, WM_ONLY_FLOOR_Q, "装不下时应交出最低质量那版");
+        assert!(e.bytes.len() > 64);
+        assert!(
+            e.note.as_deref().unwrap_or("").contains("仍略大于原图"),
+            "提示语：{:?}",
+            e.note
+        );
+    }
+
+    /// 只加水印的 PNG 仍是无损档：不改色数、水印真的画进了像素
+    #[test]
+    fn watermark_only_png_stays_lossless() {
+        let dir = scratch_dir();
+        let src = dir.join("wm_only_src.png");
+        gradient_png(&src, 320, 240);
+
+        let s = wm_only_settings(&dir);
+        let out = run(&src, &s).expect("只加水印应成功");
+        assert_eq!(out.quality, 100, "PNG 只加水印应保持无损档");
+        assert_eq!(out.colors, None, "无损档不该走调色板量化");
+        let before = image::open(&src).unwrap().to_rgba8();
+        let after = image::open(&out.out_path).unwrap().to_rgba8();
+        assert_eq!(before.dimensions(), after.dimensions(), "只加水印不改尺寸");
+        assert_ne!(before.as_raw(), after.as_raw(), "水印应当画进输出");
     }
 
     #[test]
