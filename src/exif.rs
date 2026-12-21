@@ -368,7 +368,7 @@ fn set_value(t: &mut [u8], le: bool, entry_off: usize, v: u32) {
     }
 }
 
-fn crc32(data: &[u8]) -> u32 {
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     let mut c = 0xFFFF_FFFFu32;
     for &b in data {
         c ^= b as u32;

@@ -23,4 +23,3 @@ desktop.ini
 .DS_Store
 # 开发/基准临时目录（不随产品提交）
 /spike/
-/sprypic-cpui/target

@@ -88,7 +88,7 @@ fn build_text_stamp(s: &Settings, stem: &str, w: u32, h: u32) -> Option<Stamp> {
         return None;
     }
     let px = ((w as f32 * s.wm_size as f32 / 100.0).clamp(10.0, h as f32 * 0.5)).round();
-    let (mw, mh, mask) = rasterize_text(&text, px)?;
+    let (mw, mh, mask) = rasterize_text(&text, px, &s.wm_font)?;
     let r = ((s.wm_color >> 16) & 0xFF) as u8;
     let g = ((s.wm_color >> 8) & 0xFF) as u8;
     let b = (s.wm_color & 0xFF) as u8;
@@ -210,10 +210,9 @@ fn expand_text(tpl: &str, stem: &str) -> String {
 
 /// GDI 把文字画进 32bpp DIB，取覆盖率作为 alpha。返回 (宽, 高, 覆盖率)。
 #[cfg(target_os = "windows")]
-fn rasterize_text(text: &str, px: f32) -> Option<(u32, u32, Vec<u8>)> {
+fn rasterize_text(text: &str, px: f32, family: &str) -> Option<(u32, u32, Vec<u8>)> {
     use windows_sys::Win32::Foundation::{RECT, SIZE};
     use windows_sys::Win32::Graphics::Gdi::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
@@ -221,7 +220,13 @@ fn rasterize_text(text: &str, px: f32) -> Option<(u32, u32, Vec<u8>)> {
             return None;
         }
         let dc = CreateCompatibleDC(screen);
-        let face: Vec<u16> = "Microsoft YaHei UI\0".encode_utf16().collect();
+        let chosen = family.trim();
+        let face_name = if chosen.is_empty() {
+            "Microsoft YaHei UI"
+        } else {
+            chosen
+        };
+        let face: Vec<u16> = face_name.encode_utf16().chain(std::iter::once(0)).collect();
         let font = CreateFontW(
             -(px.round() as i32),
             0,
@@ -308,6 +313,6 @@ fn rasterize_text(text: &str, px: f32) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn rasterize_text(_text: &str, _px: f32) -> Option<(u32, u32, Vec<u8>)> {
+fn rasterize_text(_text: &str, _px: f32, _family: &str) -> Option<(u32, u32, Vec<u8>)> {
     None
 }

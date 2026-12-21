@@ -1,4 +1,4 @@
-//! 界面多语言：中文原文即词典 key，英译放在 `i18n_en.tsv`。
+//! 界面多语言：简体中文原文即词典 key，英译放在 `i18n_en.tsv`，繁中放在 `i18n_zh_hant.tsv`。
 //!
 //! 为什么用中文原文当 key：
 //! - 改造量小，界面代码里 `t("开始压缩")` 一眼能看出对应哪句；
@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Display;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 /// 实际生效的界面语言
@@ -22,6 +22,7 @@ pub enum Lang {
     #[default]
     Zh,
     En,
+    ZhTw,
 }
 
 impl Lang {
@@ -29,6 +30,7 @@ impl Lang {
         match self {
             Self::Zh => "zh",
             Self::En => "en",
+            Self::ZhTw => "zh-tw",
         }
     }
 
@@ -36,6 +38,7 @@ impl Lang {
         match v.trim().to_ascii_lowercase().as_str() {
             "zh" | "zh-cn" | "zh_cn" => Some(Self::Zh),
             "en" | "en-us" | "en_us" => Some(Self::En),
+            "zh-tw" | "zh_tw" | "zh-hant" | "zh_hant" | "zh-hk" | "zh_hk" => Some(Self::ZhTw),
             _ => None,
         }
     }
@@ -45,17 +48,35 @@ impl Lang {
         match self {
             Self::Zh => "简体中文",
             Self::En => "English",
+            Self::ZhTw => "繁體中文",
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Zh => 0,
+            Self::En => 1,
+            Self::ZhTw => 2,
+        }
+    }
+
+    fn from_code(c: u8) -> Self {
+        match c {
+            1 => Self::En,
+            2 => Self::ZhTw,
+            _ => Self::Zh,
         }
     }
 }
 
-/// 设置里存的界面语言偏好：跟随系统 / 简体中文 / English
+/// 设置里存的界面语言偏好：跟随系统 / 简体中文 / 繁體中文 / English
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum LangChoice {
     #[default]
     System,
     Zh,
     En,
+    ZhTw,
 }
 
 impl LangChoice {
@@ -64,6 +85,7 @@ impl LangChoice {
             Self::System => "system",
             Self::Zh => "zh",
             Self::En => "en",
+            Self::ZhTw => "zh-tw",
         }
     }
 
@@ -71,6 +93,7 @@ impl LangChoice {
         match v.trim().to_ascii_lowercase().as_str() {
             "zh" | "zh-cn" | "zh_cn" => Self::Zh,
             "en" | "en-us" | "en_us" => Self::En,
+            "zh-tw" | "zh_tw" | "zh-hant" | "zh_hant" | "zh-hk" | "zh_hk" => Self::ZhTw,
             _ => Self::System,
         }
     }
@@ -81,41 +104,50 @@ impl LangChoice {
             Self::System => system,
             Self::Zh => Lang::Zh,
             Self::En => Lang::En,
+            Self::ZhTw => Lang::ZhTw,
         }
     }
 
-    /// 设置页三段胶囊里的显示名（跟着当前语言走）
+    /// 设置页胶囊里的显示名（跟着当前语言走）
     pub fn label(self) -> &'static str {
         match self {
             Self::System => t("跟随系统"),
             Self::Zh => "简体中文",
             Self::En => "English",
+            Self::ZhTw => "繁體中文",
         }
     }
 
-    pub const ALL: [LangChoice; 3] = [LangChoice::System, LangChoice::Zh, LangChoice::En];
+    pub const ALL: [LangChoice; 4] = [
+        LangChoice::System,
+        LangChoice::Zh,
+        LangChoice::ZhTw,
+        LangChoice::En,
+    ];
 }
 
 /// 当前语言：只在启动、设置页切换时写
-static IS_EN: AtomicBool = AtomicBool::new(false);
+static CURRENT: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_lang(l: Lang) {
-    IS_EN.store(l == Lang::En, Ordering::Relaxed);
+    CURRENT.store(l.code(), Ordering::Relaxed);
 }
 
 #[inline]
 pub fn lang() -> Lang {
-    if IS_EN.load(Ordering::Relaxed) {
-        Lang::En
-    } else {
-        Lang::Zh
-    }
+    Lang::from_code(CURRENT.load(Ordering::Relaxed))
 }
 
 /// 英文词典：`中文<TAB>English`，首次用到时解析一次
 fn en_table() -> &'static HashMap<&'static str, &'static str> {
     static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     TABLE.get_or_init(|| parse_table(include_str!("i18n_en.tsv")))
+}
+
+/// 繁中词典：`简体 key<TAB>繁體`，首次用到时解析一次
+fn hant_table() -> &'static HashMap<&'static str, &'static str> {
+    static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    TABLE.get_or_init(|| parse_table(include_str!("i18n_zh_hant.tsv")))
 }
 
 fn parse_table(src: &'static str) -> HashMap<&'static str, &'static str> {
@@ -140,6 +172,7 @@ pub fn tr(lang: Lang, zh: &'static str) -> &'static str {
     match lang {
         Lang::Zh => zh,
         Lang::En => en_table().get(zh).copied().unwrap_or(zh),
+        Lang::ZhTw => hant_table().get(zh).copied().unwrap_or(zh),
     }
 }
 
@@ -172,10 +205,11 @@ pub fn tf(zh: &'static str, args: &[&dyn Display]) -> String {
     fill(t(zh), args)
 }
 
-/// 标题栏品牌后缀：中文界面显示「·轻捷」，英文界面只留 SpryPic
+/// 标题栏品牌后缀：中文界面显示「轻捷 / 輕捷」（与 SpryPic 之间留空格，不加间隔点），英文界面只留 SpryPic
 pub fn brand_suffix() -> &'static str {
     match lang() {
-        Lang::Zh => "·轻捷",
+        Lang::Zh => "轻捷",
+        Lang::ZhTw => "輕捷",
         Lang::En => "",
     }
 }
@@ -183,8 +217,8 @@ pub fn brand_suffix() -> &'static str {
 /// 主按钮宽度：英文标签更长，单独给宽一点，免得文字和图标挤在一起
 pub fn primary_btn_width() -> f32 {
     match lang() {
-        Lang::Zh => 148.0,
         Lang::En => 196.0,
+        _ => 148.0,
     }
 }
 
@@ -215,23 +249,38 @@ pub fn looks_like_error(msg: &str) -> bool {
     KEYS.iter().any(|k| lower.contains(k))
 }
 
-/// 系统界面语言：Windows 取 `GetUserDefaultUILanguage`，主语言为中文就用中文，其余一律英文。
+/// 系统界面语言：Windows 取 `GetUserDefaultUILanguage`：中文按子语言分简繁（台/港/澳 → 繁中），
+/// 其余非中文一律英文。
 #[cfg(target_os = "windows")]
 pub fn system_lang() -> Lang {
-    // LANGID 低 10 位是主语言 ID；0x04 = LANG_CHINESE（简繁都算中文界面）
+    // LANGID 低 10 位是主语言 ID（0x04 = LANG_CHINESE），高 6 位是子语言
     let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-    if id & 0x03ff == 0x04 {
-        Lang::Zh
-    } else {
-        Lang::En
+    if id & 0x03ff != 0x04 {
+        return Lang::En;
+    }
+    match (id >> 10) & 0x3f {
+        // SUBLANG_CHINESE_TRADITIONAL / HONGKONG / MACAU
+        0x01 | 0x03 | 0x05 => Lang::ZhTw,
+        _ => Lang::Zh,
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn system_lang() -> Lang {
     match std::env::var("LANG") {
-        Ok(v) if v.to_ascii_lowercase().starts_with("zh") => Lang::Zh,
-        _ => Lang::En,
+        Ok(v) => {
+            let l = v.to_ascii_lowercase();
+            if l.starts_with("zh") {
+                if l.contains("tw") || l.contains("hk") || l.contains("mo") || l.contains("hant") {
+                    Lang::ZhTw
+                } else {
+                    Lang::Zh
+                }
+            } else {
+                Lang::En
+            }
+        }
+        Err(_) => Lang::En,
     }
 }
 
@@ -285,7 +334,35 @@ mod tests {
         assert_eq!(LangChoice::System.resolve(Lang::En), Lang::En);
         assert_eq!(LangChoice::Zh.resolve(Lang::En), Lang::Zh);
         assert_eq!(LangChoice::En.resolve(Lang::Zh), Lang::En);
+        assert_eq!(LangChoice::ZhTw.resolve(Lang::En), Lang::ZhTw);
         assert_eq!(Lang::of_key("EN"), Some(Lang::En));
+        assert_eq!(Lang::of_key("zh-TW"), Some(Lang::ZhTw));
+        assert_eq!(LangChoice::of_key("zh-Hant"), LangChoice::ZhTw);
+    }
+
+    /// 繁中词典：key 与英文词典一一对应，占位符个数一致，且确实翻成了繁体
+    #[test]
+    fn hant_table_covers_every_key() {
+        let en = en_table();
+        let hant = hant_table();
+        let mut missing: Vec<&str> = Vec::new();
+        for zh in en.keys() {
+            match hant.get(zh) {
+                None => missing.push(zh),
+                Some(tw) => {
+                    assert_eq!(
+                        zh.matches("{}").count(),
+                        tw.matches("{}").count(),
+                        "占位符数量不一致：{zh} => {tw}"
+                    );
+                    assert!(!tw.trim().is_empty(), "空译文：{zh}");
+                }
+            }
+        }
+        assert!(missing.is_empty(), "这些 key 缺繁中译文：{missing:?}");
+        assert_eq!(hant.len(), en.len(), "繁中词典有多余或重复的 key");
+        assert_eq!(tr(Lang::ZhTw, "开始压缩"), "開始壓縮");
+        assert_eq!(tr(Lang::ZhTw, "没有这个词"), "没有这个词");
     }
 
     // ---- 源码扫描：UI 中文必须经过 t()/tf()，并且都在词典里 ----

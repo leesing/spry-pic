@@ -1,3 +1,6 @@
+> 本文件是 CPUI 版 0.1–0.7 时代的更新记录（当时在独立 crate `sprypic-cpui/` 里开发）。
+> 2026-12-21 已并入主干并发布为 **2.0.0**，源码路径迁移到仓库根目录（`src/`、`Cargo.toml` 等）。
+
 # sprypic-cpui 0.7.0
 
 SpryPic 的 **CPUI 0.4.3** 重构版：纯 CPU 渲染、单 exe 绿色版。界面全部由 CPUI 原生组件搭成，

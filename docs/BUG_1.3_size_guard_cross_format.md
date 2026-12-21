@@ -44,3 +44,14 @@ if same_format
 - `src/encode.rs`：`run_at` 里的 `same_format` 守卫（`same_format && !resized && !s.wm_on && !s.wm_only && !TargetSize`）
 - `src/encode.rs`：`encode_wm_budget`、`encode_webp`、`quality_profile`
 - `src/model.rs`：`OutFormat`、`CompressMode`
+
+
+## 结论与修复（2026-12-21，已随 2.0.0 发布）
+
+- `encode_wm_budget` 泛化为 `encode_under_budget(kind = Watermark | Convert)`，新增 `encode_convert_budget`：
+  非水印、非缩放、有损输出的跨格式转换（JPEG / WebP）先按用户质量编，超过原图就在 `[CONVERT_FLOOR_Q=60, q)` 里
+  找装得下的最高质量，提示语「转换格式后为不比原图大，质量从 X 自动降到 Y」/「转换后体积仍略大于原图（质量已降到 Y）」。
+- 带水印路径对所有格式/缩放组合统一走预算回退（之前只在同格式且未缩放时启用）。
+- 跨格式转 PNG（无损语义，没有质量轴可退）：体积大于原图时在结果说明里写「转换为 PNG 后体积大于原图」。
+- `TargetSize` 模式维持现状（用户明确指定目标体积）。
+- 回归测试：`cross_format_to_webp_never_inflates`、`cross_format_to_png_notes_larger_output`（`src/encode.rs`）。

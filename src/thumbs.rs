@@ -19,8 +19,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-use eframe::egui;
-use image::GenericImageView;
+use cpui::Waker;
 
 /// 缩略图取样边长（像素）。队列里画 38px，留三倍余量给高分屏
 const THUMB_EDGE: u32 = 128;
@@ -44,13 +43,27 @@ struct Task {
 pub struct Msg {
     pub epoch: u64,
     pub idx: usize,
+    pub kind: Kind,
     pub dims: Option<(u32, u32)>,
-    /// (宽, 高, RGBA 字节)
+    /// (宽, 高, RGBA 字节)；缩略图任务解码失败时为 None
     pub pixels: Option<(u32, u32, Vec<u8>)>,
 }
 
+struct Queues {
+    /// 高优先级：缩略图（用户正盯着看）；低优先级：只读文件头的元数据
+    hi: VecDeque<Task>,
+    lo: VecDeque<Task>,
+}
+
+impl Queues {
+    /// 取下一个任务：缩略图优先，避免几百个 Meta 排在前面把首屏缩略图堵住
+    fn pop(&mut self) -> Option<Task> {
+        self.hi.pop_front().or_else(|| self.lo.pop_front())
+    }
+}
+
 struct Shared {
-    queue: Mutex<VecDeque<Task>>,
+    q: Mutex<Queues>,
     cv: Condvar,
 }
 
@@ -60,27 +73,31 @@ pub struct Worker {
 
 impl Worker {
     /// 起 N 个后台线程。N 取 min(3, 核数)：再多也是抢同一个磁盘，收益有限
-    pub fn new(ctx: &egui::Context) -> (Self, Receiver<Msg>) {
+    pub fn new(waker: Waker) -> (Self, Receiver<Msg>) {
         let (tx, rx) = channel::<Msg>();
         let shared = Arc::new(Shared {
-            queue: Mutex::new(VecDeque::new()),
+            q: Mutex::new(Queues {
+                hi: VecDeque::new(),
+                lo: VecDeque::new(),
+            }),
             cv: Condvar::new(),
         });
 
+        // 奔腾 G4560 这类 2 核 4 线程的机器给到 4 个：缩略图是 I/O + 解码混合负载
         let n = thread::available_parallelism()
             .map(|x| x.get())
             .unwrap_or(2)
-            .clamp(1, 3);
+            .clamp(1, 4);
 
         for _ in 0..n {
             let shared = shared.clone();
             let tx: Sender<Msg> = tx.clone();
-            let ctx = ctx.clone();
+            let waker = waker.clone();
             thread::spawn(move || loop {
                 let task = {
-                    let mut q = shared.queue.lock().unwrap();
+                    let mut q = shared.q.lock().unwrap();
                     loop {
-                        if let Some(t) = q.pop_front() {
+                        if let Some(t) = q.pop() {
                             break t;
                         }
                         q = shared.cv.wait(q).unwrap();
@@ -92,7 +109,7 @@ impl Worker {
                     break;
                 }
                 // 后台线程算完喊一嗓子，界面才不会等到下一次输入才刷新
-                ctx.request_repaint();
+                waker.wake();
             });
         }
 
@@ -100,24 +117,37 @@ impl Worker {
     }
 
     pub fn push(&self, epoch: u64, idx: usize, path: &Path, kind: Kind) {
-        let mut q = self.shared.queue.lock().unwrap();
-        q.push_back(Task {
+        let task = Task {
             epoch,
             idx,
             path: path.to_path_buf(),
             kind,
-        });
+        };
+        {
+            let mut q = self.shared.q.lock().unwrap();
+            match kind {
+                Kind::Thumb => q.hi.push_back(task),
+                Kind::Meta => q.lo.push_back(task),
+            }
+        }
         self.shared.cv.notify_one();
     }
 
     /// 清空待办（用户清空队列时，前面排的几十个任务没意义了）
     pub fn clear(&self) {
-        self.shared.queue.lock().unwrap().clear();
+        let mut q = self.shared.q.lock().unwrap();
+        q.hi.clear();
+        q.lo.clear();
     }
 }
 
 fn run_task(t: Task) -> Msg {
-    let dims = read_dims(&t.path);
+    // 尺寸只需要 Meta 读一次；缩略图任务别再开一遍文件头
+    let dims = if t.kind == Kind::Meta {
+        read_dims(&t.path)
+    } else {
+        None
+    };
     let pixels = if t.kind == Kind::Thumb {
         make_thumb(&t.path)
     } else {
@@ -126,19 +156,31 @@ fn run_task(t: Task) -> Msg {
     Msg {
         epoch: t.epoch,
         idx: t.idx,
+        kind: t.kind,
         dims,
         pixels,
     }
 }
 
+/// 按**文件头魔数**识别格式再打开，别信扩展名：
+/// 有些壁纸站下载的「.png」其实是 JPEG（或反过来），`image::open` 会按扩展名
+/// 选解码器然后解码失败——预览路径用的是 `with_guessed_format`，所以预览正常、
+/// 缩略图却一直转圈。
+fn open_guessed(path: &Path) -> Option<image::ImageReader<std::io::BufReader<std::fs::File>>> {
+    image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()
+}
+
 /// 只读文件头：像素尺寸 + EXIF 方向换算后的显示尺寸
 fn read_dims(path: &Path) -> Option<(u32, u32)> {
-    let (w, h) = image::image_dimensions(path).ok()?;
+    let (w, h) = open_guessed(path)?.into_dimensions().ok()?;
     Some(orient_dims(path, w, h))
 }
 
 fn make_thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
-    let img = image::open(path).ok()?;
+    let img = open_guessed(path)?.decode().ok()?;
     let t = img.thumbnail(THUMB_EDGE, THUMB_EDGE);
     let rgba = t.to_rgba8();
     let (w, h) = rgba.dimensions();
@@ -199,89 +241,34 @@ pub fn orient_dims(path: &Path, w: u32, h: u32) -> (u32, u32) {
     }
 }
 
-// ---------------------------------------------------------------- 大图预览
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// 预览图长边上限：对比视图最大也就 900px 宽，存 1600 够用，
-/// 关键是把 24 MP 的 RGBA（96 MB）挡在纹理上传之外
-const PREVIEW_EDGE: u32 = 1600;
-
-pub struct PreviewJob {
-    pub epoch: u64,
-    pub key: (usize, bool, u64),
-    pub src: PathBuf,
-    pub out: Option<PathBuf>,
-    /// 水印设置：没有压缩结果时，右侧用「原图 + 水印」预览
-    pub wm: Option<crate::model::Settings>,
-}
-
-pub struct PreviewMsg {
-    pub epoch: u64,
-    pub key: (usize, bool, u64),
-    pub src: Option<(u32, u32, Vec<u8>)>,
-    pub out: Option<(u32, u32, Vec<u8>)>,
-}
-
-/// 预览单独一条线程：解码慢但只有一个用户在看，别占着缩略图的队列
-pub struct PreviewWorker {
-    tx: Sender<PreviewJob>,
-}
-
-impl PreviewWorker {
-    pub fn new(ctx: &egui::Context) -> (Self, Receiver<PreviewMsg>) {
-        let (tx, rx) = channel::<PreviewJob>();
-        let (dtx, drx) = channel::<PreviewMsg>();
-        let ctx = ctx.clone();
-        thread::spawn(move || {
-            while let Ok(job) = rx.recv() {
-                let src = load_scaled(&job.src);
-                let mut out = job.out.as_deref().and_then(load_scaled);
-                // 还没压缩结果 + 开了水印：右侧先显示带水印的原图
-                if out.is_none() {
-                    if let (Some(wm), Some((w, h, rgba))) = (&job.wm, &src) {
-                        if wm.wm_on || wm.wm_only {
-                            let img = image::DynamicImage::ImageRgba8(
-                                image::RgbaImage::from_raw(*w, *h, rgba.clone())
-                                    .expect("preview rgba"),
-                            );
-                            let stem = job
-                                .src
-                                .file_stem()
-                                .map(|x| x.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            let wm_img = crate::watermark::apply(img, wm, &stem);
-                            let rgba = wm_img.to_rgba8();
-                            out = Some((rgba.width(), rgba.height(), rgba.into_raw()));
-                        }
-                    }
-                }
-                let _ = dtx.send(PreviewMsg {
-                    epoch: job.epoch,
-                    key: job.key,
-                    src,
-                    out,
-                });
-                ctx.request_repaint();
-            }
+    /// 回归：扩展名是 .png、内容其实是 JPEG 的图片，读尺寸和缩略图都要成功
+    /// （D://Pictures//壁纸//我的收藏 下几张「【哲风壁纸】*.png」就是这种）
+    #[test]
+    fn thumb_uses_magic_bytes_not_extension() {
+        let dir = std::env::temp_dir().join("sprypic_thumb_selftest");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("【测试】名字是 png 实际是 jpeg.png");
+        let img = image::RgbImage::from_fn(96, 64, |x, y| {
+            image::Rgb([(x * 2) as u8, (y * 3) as u8, 128])
         });
-        (Self { tx }, drx)
-    }
+        let mut jpeg = Vec::new();
+        let enc = jpeg_encoder::Encoder::new(&mut jpeg, 80);
+        enc.encode(img.as_raw(), 96, 64, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        std::fs::write(&path, &jpeg).unwrap();
 
-    pub fn push(&self, job: PreviewJob) {
-        let _ = self.tx.send(job);
+        assert_eq!(read_dims(&path), Some((96, 64)), "扩展名骗人时也要读到尺寸");
+        let (w, h, px) = make_thumb(&path).expect("缩略图应能从 JPEG 魔数解码");
+        assert_eq!(w, h, "缩略图应裁成正方形");
+        assert_eq!(px.len(), (w * h * 4) as usize);
+        // 真正的坏文件仍应失败（由调用方标记 thumb_failed）
+        let bad = dir.join("broken.png");
+        std::fs::write(&bad, b"not an image at all").unwrap();
+        assert!(make_thumb(&bad).is_none());
+        assert!(read_dims(&bad).is_none());
     }
-}
-
-fn load_scaled(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
-    let img = image::open(path).ok()?;
-    // 超过长边上限才缩，用 thumbnail 而不是 Lanczos：这里只是给屏幕看，
-    // 每一帧都可能换一张图，速度比绝对画质重要
-    let (w, h) = img.dimensions();
-    let img = if w.max(h) > PREVIEW_EDGE {
-        img.thumbnail(PREVIEW_EDGE, PREVIEW_EDGE)
-    } else {
-        img
-    };
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    Some((w, h, rgba.into_raw()))
 }

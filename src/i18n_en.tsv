@@ -321,3 +321,38 @@ AVIF 体积最小，目前还没接入编码器	Smallest files, but the encoder 
 支持 JPG / PNG / WebP / GIF / BMP / TIFF	Supports JPG / PNG / WebP / GIF / BMP / TIFF
 十六进制	Hex
 、	, 
+读取失败：{}	Read failed: {}
+无法解码：{}	Could not decode: {}
+解码中…	Decoding…
+解码失败	Could not decode image
+选择一张图片预览	Select an image to preview
+上一张	Previous image
+下一张	Next image
+开始 / 暂停	Start / pause
+排序与筛选	Sort & filter
+最小化	Minimize
+最大化	Maximize
+还原	Restore
+关闭	Close
+关于	About
+全屏预览	Fullscreen preview
+退出全屏预览	Exit fullscreen
+{} · {}	{} · {}
+{} {} · {}	{} {} · {}
+已完成 {} / {}，还有 {} 张没处理完。现在退出会中断这批任务；已完成的结果已经保存。要退出还是继续处理？	Done {} / {}; {} still pending. Quitting now stops this batch; finished results are already saved. Quit or keep processing?
+跟随系统（内置字体）	Follow system (built-in font)
+搜索字体	Search fonts
+更改字体后重启生效	Restart to apply the new font
+缩放后体积仍略大于原图	Resized output is still slightly larger than the original
+缩放后为避免比原图更大，质量从 {} 自动降到 {}	Resized output would exceed the original; quality lowered from {} to {}
+缩放后体积仍略大于原图（质量已降到 {}）	Resized output is still slightly larger than the original (quality lowered to {})
+无法识别格式	Unrecognized format
+滚轮缩放 · 拖动平移 · 拖动圆形手柄对比 · {}×  ·  双击复位	Scroll to zoom · drag to pan · drag the round handle to compare · {}×  ·  double-click to reset
+滚轮缩放 · 拖动圆形手柄对比	Scroll to zoom · drag the round handle to compare
+字体	Font
+默认（微软雅黑 UI）	Default (Microsoft YaHei UI)
+高画质档改用 4:2:0 色度采样以避免体积变大	Switched to 4:2:0 chroma subsampling at high quality to avoid a larger file
+转换格式后体积略大于原图	Converted file is slightly larger than the original
+转换格式后为不比原图大，质量从 {} 自动降到 {}	To keep the converted file no larger than the original, quality was lowered from {} to {}
+转换后体积仍略大于原图（质量已降到 {}）	Converted file is still slightly larger than the original (quality lowered to {})
+转换为 PNG 后体积大于原图	PNG output is larger than the original

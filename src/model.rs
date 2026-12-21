@@ -56,9 +56,11 @@ pub struct QueueItem {
     /// 原图像素尺寸，解码成功才有
     pub dims: Option<(u32, u32)>,
     /// 缩略图纹理
-    pub thumb: Option<eframe::egui::TextureHandle>,
+    pub thumb: Option<cpui::Bitmap>,
     /// 已经向后台要过缩略图，别每帧重复发
     pub thumb_req: bool,
+    /// 缩略图解码失败（文件损坏 / 不是图片）：不再重试，界面显示占位图标
+    pub thumb_failed: bool,
 }
 
 impl QueueItem {
@@ -79,6 +81,7 @@ impl QueueItem {
             dims: None,
             thumb: None,
             thumb_req: false,
+            thumb_failed: false,
         }
     }
 
@@ -343,6 +346,8 @@ pub struct Settings {
     // ---- 水印 ----
     pub wm_on: bool,
     pub wm_text: String,
+    /// 文字水印字体族名（空 = 默认 Microsoft YaHei UI）
+    pub wm_font: String,
     /// 字号：图片宽度的百分比
     pub wm_size: u32,
     /// 不透明度 0~100
@@ -395,6 +400,7 @@ impl Default for Settings {
             index_width: 2,
             wm_on: false,
             wm_text: String::from("SpryPic"),
+            wm_font: String::new(),
             wm_size: 5,
             wm_opacity: 35,
             wm_pos: 8,
@@ -507,7 +513,7 @@ pub fn human_size(bytes: u64) -> String {
 
 // ---------------------------------------------------------------- 外观
 
-/// 界面主题偏好。`System` 交给 egui 跟随系统，浅色/深色是强制覆盖。
+/// 界面主题偏好。`System` 交给框架跟随系统，浅色/深色是强制覆盖。
 ///
 /// 注意存的是**偏好**不是当前结果：跟随系统时用户从浅色切到深色，
 /// 偏好仍然是 System，下次系统换主题界面要跟着换。

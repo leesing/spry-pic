@@ -1,10 +1,15 @@
+> **2026-12-21 合并说明**：CPUI 版（原独立 crate）已并入 `main`，仓库根目录就是产品 crate（包名 `sprypic`，
+> 产物 `target/release/SpryPic.exe`，版本 **2.0.0**，CPUI `=0.4.3`）。旧 egui 版保留在标签 `v1.3.0`。
+> 下文是 0.4.0 时代写的交接文档，里面的路径（如 `sprypic-cpui/src/...`）已批量按仓库根替换；历史记录仅供追溯。
+> 同时修掉了 1.3.0 记录的「跨格式输出体积守卫」问题（`docs/BUG_1.3_size_guard_cross_format.md`），测试 92 passed。
+
 # SpryPic CPUI 版 · 下一轮交接文档（0.4.0 → 0.5.0）
 
 > **2026-12-20 更新：0.5.0 已完成**（第二部分 6 项问题），**0.6.0 已完成**（用户 4 项小修 + 「三、后续开发计划」计划 1~3：
-> 对比手柄语义、设置/关于右侧覆盖面板、文字水印字体选择），已打包绿色版 `dist/sprypic-cpui-0.6.0.exe` 与安装包
+> 对比手柄语义、设置/关于右侧覆盖面板、文字水印字体选择），已打包绿色版 `dist/sprypic-0.6.0.exe` 与安装包
 > `dist/installer/SpryPic-CPUI-Setup-0.6.0.exe`；**0.6.1 已修正体验细节并出安装包**（图标/隐藏控制台、Sheet、超链接关于页等）；
 > **0.7.0 已修复深色模式可读性（见「八」）并落地计划 4 的低成本项**（目标体积贴边修复、WebP 细调、ICC 透传、JPEG 4:2:0 回退），
-> 已打包 `dist/sprypic-cpui-0.7.0.exe` 与 `dist/installer/SpryPic-CPUI-Setup-0.7.0.exe`，`cargo test --release` 87 passed。
+> 已打包 `dist/sprypic-0.7.0.exe` 与 `dist/installer/SpryPic-CPUI-Setup-0.7.0.exe`，`cargo test --release` 87 passed。
 > 后续：计划 4 剩余 P1/P2（PNG 档位化、更大范围候选实编取小、JPEG 系数级重压）、计划 5、计划 6。
 > **2026-12-21 晚 0.7.0 后续小修（未升版本/未打包）**：CPUI 升级至 **=0.4.3**（文字渲染与 Windows 呈现修复，深色主题 token 未变、我们的主题补丁仍保留）；
 > 深色开关圆点改黑；队列顶部操作区间距加大；缩略图改按魔数识别（修复「.png 实为 JPEG」缩略图转圈，失败标记 `thumb_failed`）；`cargo test --release` 89 passed。
@@ -18,17 +23,17 @@
 ## 一、当前状态（0.4.0）
 
 - 产品：**SpryPic（轻捷）**，本地批量图片压缩 + 文字/图片水印，纯 CPU 渲染，不联网。
-- 本目录：`D:/AI Agent/SpryPic/spry-pic/sprypic-cpui/`（独立 crate，`cpui = "=0.4.0"`，Rust 2021）。
+- 本目录：`D:/AI Agent/SpryPic/spry-pic/`（独立 crate，`cpui = "=0.4.0"`，Rust 2021）。
 - egui 原版（对照参考）：主仓 `src/`（egui 0.38），当前冻结不改，仅作为体验与算法参照。
-- 最新产物：`dist/sprypic-cpui-0.4.0.exe`（约 9.9 MB，单文件绿色版，无外部 DLL）。
-- 历史产物：`dist/sprypic-cpui-0.1.0 ~ 0.4.0.exe`。
+- 最新产物：`dist/sprypic-0.4.0.exe`（约 9.9 MB，单文件绿色版，无外部 DLL）。
+- 历史产物：`dist/sprypic-0.1.0 ~ 0.4.0.exe`。
 - 测试：`cargo test --release` → **70 passed**（编码 / EXIF / PNG / 量化 / 模型 / 持久化 / i18n 简繁英扫描 / 缩放后不膨胀 / 只加水印 / digits_for / 示例名截断）。
 - 本机环境：Intel Pentium G4560（2 核 4 线程 @3.5GHz）、2×4GB DDR4-2400、GTX 750 2GB、Windows 1920×1080@96DPI。
 - Rust 工具链要先 `export PATH="/c/Users/Administrator/.cargo/bin:$PATH"`。
 - 用户已实测并决定：**完全转向 CPUI 开发**；本版只追求整体框架、功能与体验对齐 egui 版，不 1:1 复刻视觉细节。
 - 资源管理器右键集成：用户已明确**暂不做**。
 
-### 源码结构（`sprypic-cpui/src/`，共约 1.23 万行）
+### 源码结构（`src/`，共约 1.23 万行）
 
 | 文件 | 行数 | 作用 |
 |---|---|---|
@@ -319,7 +324,7 @@ egui 版实现（参照）：
 ## 四、用户偏好与工作方式（必须遵守）
 
 - 用户会自己完整测试，明确说过：「你不用自己测试，完成一个较大的阶段，打包一个绿色版给我，我来测试就行。」
-  → 每个较大阶段：`cargo test --release` 通过 + 自己用 `drive.py`/`shot.py` 做关键走查（防止低级回归）→ 升版本号 → 复制 `dist/sprypic-cpui-<ver>.exe` → 更新 `sprypic-cpui/README.md` 与项目日志 `D:/AI Agent/WorkBuddy/2026-12-19-10-05-55/.workbuddy/memory/2026-12-19.md`（新对话若日期变了写当天文件）→ `present_files` 交付 exe + 关键截图。
+  → 每个较大阶段：`cargo test --release` 通过 + 自己用 `drive.py`/`shot.py` 做关键走查（防止低级回归）→ 升版本号 → 复制 `dist/sprypic-<ver>.exe` → 更新 `docs/CHANGELOG_CPUI.md` 与项目日志 `D:/AI Agent/WorkBuddy/2026-12-19-10-05-55/.workbuddy/memory/2026-12-19.md`（新对话若日期变了写当天文件）→ `present_files` 交付 exe + 关键截图。
 - 界面原则：优先使用 CPUI 原生组件与图标库，尽量减少自绘；自绘图标要符合 cpui-icons 规格（24×24 网格、2 单位描边、圆头圆角）。
 - 已有 UI 规范：`D:/AI Agent/SpryPic/spry-pic/docs/UI-SPEC.md`（间距、颜色、状态叠加、光标、进度条、队列行、标题栏、布局等）；**与 CPUI 默认值冲突时以 CPUI 规范为准**。
 - 回复语言：简体中文。用户要的是可直接双击运行的绿色 exe。
@@ -330,12 +335,12 @@ egui 版实现（参照）：
 ## 五、测试、走查与打包流程
 
 ```bash
-cd "D:/AI Agent/SpryPic/spry-pic/sprypic-cpui"
+cd "D:/AI Agent/SpryPic/spry-pic/sprypic"
 export PATH="/c/Users/Administrator/.cargo/bin:$PATH"
 cargo check --release            # 快速类型检查（~2s，增量）
 cargo test --release             # 70 个测试；注意 i18n 扫描测试会检查 src/*.rs 里所有中文字面量
 cargo build --release            # 约 3 分钟（lto="thin", codegen-units=1, strip=true）
-ls -l target/release/sprypic-cpui.exe
+ls -l target/release/sprypic.exe
 ```
 
 截图 / 驱动工具（在 `D:/AI Agent/SpryPic/spry-pic/spike/tools/`）：
@@ -344,14 +349,14 @@ ls -l target/release/sprypic-cpui.exe
 - `drive.py`：按客户区坐标驱动点击/截图；支持步骤：
   - `wait:S`、`click:X,Y`、`rclick:X,Y`、`move:X,Y`、`wheel:X,Y,DELTA`（负值向下滚）、`key:0x1B`（Esc）、`shot:<png>`（客户区）、`fullshot:<png>`（整屏，含系统文件对话框）。
   - `--env APPDATA=D:/.../spike/tmp-appdataN` 隔离配置；`DRIVE_ERR=<log>` 捕获 stderr；`CPUI_TRACE=1` 让 CPUI 输出帧/文件对话框 trace。
-  - 用完 `taskkill //F //IM sprypic-cpui.exe` 收尾，并清理 `spike/tmp-appdata*`、`spike/out-cpui`、`spike/trace.log`、`spike/screens/_*.png`。
+  - 用完 `taskkill //F //IM sprypic.exe` 收尾，并清理 `spike/tmp-appdata*`、`spike/out-cpui`、`spike/trace.log`、`spike/screens/_*.png`。
 - 样本：`spike/samples/{01_preview, 06_broken, 07_names, 08_queue_1000, 09_switch_20}`。
 - 注意：`dist/` 里运行 dist 产物时若 APPDATA 不可写会回退把 `settings.ini`/`session.txt` 写到 exe 旁边，打包后记得检查并清理 `dist/settings.ini`、`dist/session.txt`。
 
 常用端到端命令：
 ```bash
-dist/sprypic-cpui-0.4.0.exe --auto --out "D:/tmp/out" spike/samples/01_preview   # 自动压缩
-SPRYPIC_BENCH=out.json SPRYPIC_BENCH_FRAMES=120 SPRYPIC_BENCH_DIR=spike/samples/07_names SPRYPIC_BENCH_AUTO=1 dist/sprypic-cpui-0.4.0.exe
+dist/sprypic-0.4.0.exe --auto --out "D:/tmp/out" spike/samples/01_preview   # 自动压缩
+SPRYPIC_BENCH=out.json SPRYPIC_BENCH_FRAMES=120 SPRYPIC_BENCH_DIR=spike/samples/07_names SPRYPIC_BENCH_AUTO=1 dist/sprypic-0.4.0.exe
 ```
 
 ---
@@ -392,7 +397,7 @@ CPUI 源码位置：`C:/Users/Administrator/.cargo/registry/src/index.crates.io-
 
 新开对话时可直接说：
 
-> 读 `D:/AI Agent/SpryPic/spry-pic/sprypic-cpui/HANDOFF.md`，按「二、下一轮要修复的 6 个问题」开始做 0.5.0；做完打包 `dist/sprypic-cpui-0.5.0.exe` 给我测试。规则照文档「四、用户偏好」来。
+> 读 `D:/AI Agent/SpryPic/spry-pic/HANDOFF.md`，按「二、下一轮要修复的 6 个问题」开始做 0.5.0；做完打包 `dist/sprypic-0.5.0.exe` 给我测试。规则照文档「四、用户偏好」来。
 
 先做 2.1~2.6（顺序建议：2.5 颜色判断 → 2.4 输出卡片布局 → 2.2 状态图标 → 2.1 自动滚动 → 2.3 预览加载 → 2.6 水印实时预览；2.3 和 2.6 都动 `preview.rs`，可一起设计）。全部完成并自测 `cargo test --release` 后升版本到 **0.5.0**，再视剩余时间推进「三、后续开发计划」。
 
@@ -426,4 +431,4 @@ CPUI 源码位置：`C:/Users/Administrator/.cargo/registry/src/index.crates.io-
 4. **（2026-12-21 基准测试新发现，计划 4 一并处理）目标体积贴边时过度降质**：`target_200kb` 下 `photo_medium_q78`
    （210.1 KB）只输出 26 KB / q42（q81=197 KB、q82=200.3 KB 仅超 204,800 约 307 B）；WebP 源同理。
    `search_best` 起手 85 略超后落到 q42，随后对数插值连续在 84/83/82 撞墙，5 次探点耗尽停在 q42。
-   详见 `sprypic-cpui/docs/CAESIUM_RESEARCH.md` 第 6 节；基准脚本 `spike/tools/bench_compress.py`。
+   详见 `docs/CAESIUM_RESEARCH.md` 第 6 节；基准脚本 `spike/tools/bench_compress.py`。

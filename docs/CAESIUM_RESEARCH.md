@@ -60,7 +60,7 @@ alpha / near_lossless）反而是我们更容易超过它的地方。**不建议
 - `keep_rotation` 生成最小 26 字节 EXIF Orientation（`build_orientation_exif` / `set_exif_orientation`），
   在与 `keep_metadata` 并用时负责保留旋转信息；文件类型用 `infer` 按魔数识别。
 
-## 3. 对照 SpryPic 当前实现（`sprypic-cpui/src/encode.rs`、`png.rs`）
+## 3. 对照 SpryPic 当前实现（`src/encode.rs`、`png.rs`）
 
 | 维度 | Caesium / libcaesium | 我们目前 | 结论 |
 |---|---|---|---|
@@ -107,7 +107,7 @@ alpha / near_lossless）反而是我们更容易超过它的地方。**不建议
   - PNG/图形：1920×1200 软件截图、平滑渐变、透明 logo、64px 图标、透明照片、随机噪点（近不可压）；
   - WebP：有损照片 q85、无损扁平图（测转有损/重编收益）。
 - 对比脚本：`python spike/tools/bench_compress.py [--configs ...] [--samples ...] [--caesium <caesiumclt>]`
-  - 调用 `sprypic-cpui` 新增的**无窗口批处理模式**（`--report <jsonl>` + `--mode/--quality/--target-kb/--format/--out`，
+  - 调用 SpryPic 新增的**无窗口批处理模式**（`--report <jsonl>` + `--mode/--quality/--target-kb/--format/--out`，
     只用于基准/脚本，不建窗口、不读写用户配置；正常 GUI 行为不变）；
   - 每个样本记录 源/输出字节、节省率、尺寸、实际质量/色数、耗时、`KEPT/SKIPPED/GREW` 标记、灰度 PSNR（近似，alpha 不单独计）；
   - 按 config 汇总总节省率、平均 PSNR、墙钟耗时；结果写 `spike/results/bench-compress.json`；

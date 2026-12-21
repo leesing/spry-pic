@@ -142,10 +142,16 @@ pub struct Store {
     pub theme: ThemeMode,
     /// 强调色（跟随系统 / 指定颜色）
     pub accent: Accent,
-    /// 界面字体：空串 = 内置 HarmonyOS Sans SC，否则是系统字体族名
+    /// 界面字体：空串 = 跟随系统（CPUI 内置字体），否则是系统字体族名
     pub font: String,
-    /// 界面语言偏好：跟随系统 / 简体中文 / English
+    /// 界面语言偏好：跟随系统 / 简体中文 / 繁體中文 / English
     pub lang: LangChoice,
+    /// 上次关窗时的窗口位置（逻辑像素）
+    pub win_pos: Option<(f32, f32)>,
+    /// 上次关窗时的窗口大小（非最大化时）
+    pub win_size: Option<(f32, f32)>,
+    /// 上次关窗时是否最大化
+    pub win_max: bool,
     /// 最近一次落盘的参数，同时也是「有没有未保存改动」的比较基准
     pub settings: Settings,
     /// 用户自己存的预设
@@ -159,6 +165,9 @@ impl Default for Store {
             accent: Accent::System,
             font: String::new(),
             lang: LangChoice::System,
+            win_pos: None,
+            win_size: None,
+            win_max: false,
             settings: Settings::default(),
             custom: Vec::new(),
         }
@@ -456,8 +465,17 @@ fn parse(text: &str) -> Store {
             let mut s = Settings::default();
             let mut theme = ThemeMode::default();
             let mut accent = Accent::default();
+            let mut win_x: Option<f32> = None;
+            let mut win_y: Option<f32> = None;
+            let mut win_w: Option<f32> = None;
+            let mut win_h: Option<f32> = None;
             for (k, v) in &entries {
                 match k.as_str() {
+                    "win_x" => win_x = v.parse::<f32>().ok().filter(|x| x.is_finite()),
+                    "win_y" => win_y = v.parse::<f32>().ok().filter(|x| x.is_finite()),
+                    "win_w" => win_w = v.parse::<f32>().ok().filter(|x| x.is_finite() && *x >= 640.0),
+                    "win_h" => win_h = v.parse::<f32>().ok().filter(|x| x.is_finite() && *x >= 480.0),
+                    "win_max" => store.win_max = v == "true",
                     "theme" => theme = ThemeMode::of_key(v),
                     // 老版本只存了 dark=true/false，读到就转成固定主题
                     "dark" => {
@@ -476,6 +494,14 @@ fn parse(text: &str) -> Store {
             }
             store.theme = theme;
             store.accent = accent;
+            store.win_pos = match (win_x, win_y) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            store.win_size = match (win_w, win_h) {
+                (Some(w), Some(h)) => Some((w, h)),
+                _ => None,
+            };
             store.settings = s;
         } else if let Some(raw_name) = name.strip_prefix("preset:") {
             let pname = raw_name.trim();
@@ -520,6 +546,7 @@ fn apply_env(s: &mut Settings, k: &str, v: &str) {
         }
         "keep_exif" => s.keep_exif = v == "true",
         "wm_text" => s.wm_text = v.to_string(),
+        "wm_font" => s.wm_font = v.trim().to_string(),
         "wm_size" => {
             if let Ok(n) = v.parse::<u32>() {
                 s.wm_size = n.clamp(1, 40);
@@ -722,6 +749,13 @@ fn render(store: &Store) -> String {
     out.push_str(&format!("accent={}\n", store.accent.key()));
     out.push_str(&format!("font={}\n", store.font.trim()));
     out.push_str(&format!("lang={}\n", store.lang.key()));
+    if let Some((x, y)) = store.win_pos {
+        out.push_str(&format!("win_x={x:.0}\nwin_y={y:.0}\n"));
+    }
+    if let Some((w, h)) = store.win_size {
+        out.push_str(&format!("win_w={w:.0}\nwin_h={h:.0}\n"));
+    }
+    out.push_str(&format!("win_max={}\n", store.win_max));
     for (k, v) in Profile::of(s).kv() {
         out.push_str(&format!("{k}={v}\n"));
     }
@@ -735,6 +769,7 @@ fn render(store: &Store) -> String {
     // 水印开关不记住：每次启动默认关闭
     out.push_str("wm_on=false\n");
     out.push_str(&format!("wm_text={}\n", s.wm_text.trim()));
+    out.push_str(&format!("wm_font={}\n", s.wm_font.trim()));
     out.push_str(&format!("wm_size={}\n", s.wm_size));
     out.push_str(&format!("wm_opacity={}\n", s.wm_opacity));
     out.push_str(&format!("wm_pos={}\n", s.wm_pos));
@@ -889,6 +924,18 @@ mod tests {
         assert_eq!(back.custom.len(), 1);
         assert_eq!(back.custom[0].name, "我的常用");
         assert_eq!(back.custom[0].profile, Profile::of(&store.settings));
+    }
+
+    /// 文字水印字体要能落盘并读回（空串 = 默认字体）
+    #[test]
+    fn watermark_font_round_trip() {
+        let mut store = Store::default();
+        store.settings.wm_font = String::from("SimSun");
+        let back = parse(&render(&store));
+        assert_eq!(back.settings.wm_font, "SimSun");
+        store.settings.wm_font.clear();
+        let back = parse(&render(&store));
+        assert_eq!(back.settings.wm_font, "");
     }
 
     /// 命名方式与自定义后缀要能往返，且后缀自动带分隔符
