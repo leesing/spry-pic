@@ -1,0 +1,56 @@
+[package]
+name = "sprypic-cpui"
+version = "0.7.0"
+edition = "2021"
+description = "SpryPic（轻捷）— CPUI 重构版（纯 CPU 渲染）"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "sprypic-cpui"
+path = "src/main.rs"
+
+[dependencies]
+cpui = "=0.4.3"
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+    "gif",
+    "bmp",
+    "tiff",
+    "ico",
+] }
+mozjpeg-rs = { version = "0.9", default-features = false }
+# 预览用 zune-jpeg 的 DCT 降采样解码（只解 1/2、3/8 等小尺寸），比全量解码快数倍
+zune-jpeg = "0.5"
+libwebp-sys2 = { version = "0.2", features = ["static"] }
+oxipng = { version = "10", default-features = false }
+quantette = { version = "0.6", default-features = false, features = ["std", "kmeans"] }
+palette = { version = "0.7", default-features = false, features = [
+    "alloc",
+    "libm",
+    "bytemuck",
+] }
+libdeflater = { version = "=1.25.2", default-features = false }
+
+# 只给水印文字光栅化（GDI）与界面语言探测用；CPUI 自身不依赖它
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_Globalization",
+    "Win32_System_Threading",
+] }
+
+# 仅测试里造样本图用（写基线 JPEG 夹具）
+[dev-dependencies]
+jpeg-encoder = "0.7"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

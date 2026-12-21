@@ -1,0 +1,354 @@
+; SpryPic 英文词典：中文原文<TAB>English
+; 中文 key 必须和源码里 t()/tf() 的字面量完全一致；占位符统一用 {}
+
+AVIF 编码尚未接入，请换 JPEG / PNG / WebP	AVIF encoding is not available yet — use JPEG / PNG / WebP
+该格式不支持直接写回，已转为 PNG	This format can't be written back directly; saved as PNG instead
+打不开文件：{}	Could not open file: {}
+无法识别格式：{}	Could not detect image format: {}
+初始化解码器失败：{}	Could not initialize decoder: {}
+解码失败：{}	Could not decode image: {}
+尺寸超出 JPEG 上限（65500 px）	Image exceeds the JPEG size limit (65500 px)
+JPEG 编码失败：{}	JPEG encoding failed: {}
+WebP 编码失败	WebP encoding failed
+已缩小长宽以贴近目标体积	Dimensions reduced to get closer to the target size
+已略微缩小长宽，画质仍为无损	Dimensions reduced slightly; still lossless
+创建输出目录失败：{}	Could not create output folder: {}
+写入失败：{} · 目标 {}	Write failed: {} · target {}
+ · 输出目录 {}	 · output folder {}
+（试写探针失败：目录只读、被「受控文件夹访问」拦截，或需要管理员权限；右侧「保存位置」可以换一个目录）	 (probe write failed: folder is read-only, blocked by Controlled Folder Access, or admin rights are needed; pick another folder under Save location on the right)
+（目录本身可写：可能是同名文件正被别的程序占用，或带只读属性）	 (the folder itself is writable: the file may be locked by another app or marked read-only)
+替换文件失败：{} · 目标 {}	Replace failed: {} · target {}
+（目录不可写：检查只读属性 / 受控文件夹访问 / 权限）	 (folder not writable: check read-only attributes / Controlled Folder Access / permissions)
+（目标文件可能正被占用或带只读属性）	 (target file may be in use or read-only)
+带水印后体积略大于原图	Watermarked output is slightly larger than the original
+带水印后为不比原图大，质量从 {} 自动降到 {}	To stay within the original size with the watermark, quality was lowered from {} to {}
+带水印后体积仍略大于原图（质量已降到 {}）	Watermarked output is still slightly larger than the original (quality lowered to {})
+同名文件已存在，已跳过	Same-name file already exists — skipped
+只加水印，不压缩；{}	Watermark only, no compression; {}
+只加水印，不压缩	Watermark only, no compression
+读取原文件失败：{}	Could not read source file: {}
+原图已在目标体积内，直接沿用原文件	Original already fits the target size — kept as is
+原图小于目标尺寸，已保持原样（未放大）	Original is smaller than the target size — kept as is (never upscaled)
+重新编码反而更大，已保留原文件	Re-encoding made it bigger — kept the original file instead
+修改日期	Date modified
+文件大小	File size
+名称	Name
+上次使用的水印图片找不到了，已清空，请在水印页重新选择	The watermark image from last time is missing and was cleared — pick it again in the Watermark card
+设置没能保存：{}	Could not save settings: {}
+预设「{}」已更新	Preset “{}” updated
+已保存预设「{}」	Preset “{}” saved
+已删除预设「{}」	Preset “{}” deleted
+未命名	Unnamed
+开始加水印	Start watermark
+开始压缩+水印	Compress + Watermark
+开始压缩	Start compress
+已加入 {} 张图片，点「{}」处理	Images added: {} — click “{}” to process
+；其中 {} 张 GIF 动图只输出首帧	; {} GIF files will only export the first frame
+没有识别到支持的图片格式	No supported image files found
+输出目录不可写：{}（受控文件夹访问或权限拦截）。把「保存位置」改到程序所在目录这类可写位置，或在安全中心允许本程序	Output folder is not writable: {} (blocked by Controlled Folder Access or permissions). Change Save location to a writable place such as the app folder, or allow SpryPic in Windows Security
+队列里没有可处理的图片	No images in the queue to process
+正在加水印 {} 张…	Watermarking {} images…
+正在压缩 {} 张…	Compressing {} images…
+已暂停：点「继续」或按空格恢复	Paused — click Resume or press Space to continue
+继续处理…	Resuming…
+已停止	Stopped
+排序	Sort
+按格式筛选（自动勾选并取消其它）	Filter by format (auto-select)
+全部	All
+还没选择水印图片：请到「水印」页选择一张图片	Cannot start: no watermark image yet — pick one in the Watermark card
+水印图片不存在或无法读取：请到「水印」页重新选择	Cannot start: watermark image is missing or unreadable — pick it again in the Watermark card
+水印文字不能为空：请到「水印」页填写文字	Cannot start: watermark text is empty — enter text in the Watermark card
+完成 {}，失败 {} · 用时 {}s	Completed {}, failed {} · {}s
+完成 {} 张（仅加水印）· 用时 {}s	Done: {} (watermark only) · {}s
+完成 {} 张（压缩 + 水印）· {} → {}（{}）· 用时 {}s	Done: {} (compress + watermark) · {} → {} ({}) · {}s
+完成 {} 张 · {} → {}（{}）· 用时 {}s	Done: {} · {} → {} ({}) · {}s
+剩余约 {} 分 {} 秒	About {} min {} s left
+剩余约 {} 秒	About {} s left
+原始	Original
+输出	Output
+节省	Saved
+停止	Stop
+打开输出目录	Open output folder
+进度	Progress
+已暂停	Paused
+完成 {}	Done {}
+暂停	Pause
+继续	Resume
+重新加水印	Re-watermark
+重新处理	Reprocess
+重新压缩	Re-compress
+队列已清空	Queue cleared
+还没有可打开的位置：先加入图片或设置输出目录	Cannot open yet: add images or set an output folder first
+关于 SpryPic · 轻捷	About SpryPic
+SpryPic · 轻捷	SpryPic
+版本 {}	Version {}
+本地批量图片压缩与加水印：JPEG / PNG / WebP 真实重编码，文字/图片水印、只加水印都支持，参数与结果都落盘。	Local batch image compression and watermarking: real re-encoding for JPEG / PNG / WebP, text or image watermarks, watermark-only mode; parameters and results are saved to disk.
+纯原生渲染，没有 Electron / WebView，不联网、不上传。	Fully native rendering — no Electron / WebView, no network access, nothing uploaded.
+作者：	Author:
+GitHub 开源仓库：	GitHub repository:
+自检 · 写入位置	Self-check · write locations
+配置	Config
+程序	App
+可写	Writable
+不可写	Not writable
+添加图片	Add images
+图片	Images
+添加文件夹	Add folder
+队列	Queue
+已选 {} / {}	{} / {}
+清空	Clear
+反选	Flip
+全选	All
+还没有图片	No images yet
+把图片或整个文件夹拖进窗口	Drop images or a whole folder into the window
+已是最优	Already optimal
+处理中…	Working…
+参数方案	Presets
+恢复默认	Reset
+原格式	Same
+未启用（只加水印）	Off (watermark only)
+目标 {} KB · {}	Target {} KB · {}
+色数	Colors
+质量	Quality
+压缩	Compress
+预设	Preset
+存为预设	Save
+把当前这套参数存下来，下次一键套用	Save the current settings for one-click reuse
+自定义参数	Custom
+删除这个预设	Delete this preset
+压缩等级	Compression level
+指定质量	By quality
+目标体积	Target size
+目标	Target
+先压进预算（PNG 先量化、其它先调质量），装不下才缩长宽	Fit the budget first (PNG quantizes, others lower quality), shrink dimensions only if needed
+输出格式	Output format
+未启用	Off
+{}×{} 内	Within {}×{}
+宽 {}	W {}
+高 {}	H {}
+长边 {}	Long edge {}
+尺寸调整	Resize
+按百分比	By percent
+按最长边	By long edge
+指定宽度	Fixed width
+指定高度	Fixed height
+自定义宽 × 高	Custom W × H
+缩放比例	Scale
+px 最长边	px long edge
+px 宽	px wide
+px 高	px high
+宽	W
+高	H
+锁定宽高比例	Lock aspect ratio
+等比缩放并完整放入框内	Scale proportionally and fit inside the box
+不放大图片	Don't upscale
+原图小于目标尺寸时保持原样	Keep images smaller than the target as they are
+{}×{} → 不变	{}×{} → unchanged
+（原图更小，保持原样）	 (original is smaller, kept as is)
+队列 {} 张会缩放	{} queued images will be resized
+，{} 张已是目标尺寸	, {} already at target size
+，{} 张保持原样	, {} kept as is
+左上	Top left
+上中	Top center
+右上	Top right
+左中	Middle left
+居中	Center
+右中	Middle right
+左下	Bottom left
+下中	Bottom center
+右下	Bottom right
+图片水印	Image watermark
+文字水印	Text watermark
+水印	Watermark
+文字	Text
+水印文字不能为空（可用 {name} {date}）	Watermark text can't be empty (placeholders: {name} {date})
+字号	Size
+颜色	Color
+白色	White
+黑色	Black
+灰色	Gray
+红色	Red
+蓝色	Blue
+黄色	Yellow
+未选择水印图片	No watermark image
+选择	Pick
+还没选择水印图片	No watermark image yet
+水印图片不存在或无法读取，请重新选择	Watermark image is missing or unreadable — pick it again
+宽度占比	Width ratio
+宽度占比（原始大小）	Width ratio (original size)
+不透明度	Opacity
+旋转	Rotation
+上	Top
+左	Left
+右	Right
+下	Bottom
+位置	Position
+边距	Margin
+平铺	Tile
+间距	Spacing
+原文件夹	Source folder
+原文件夹 · 原文件名+后缀	Source · name+suffix
+原文件夹 · {}	Source · {}
+{} · 原文件名+后缀	{} · name+suffix
+保存位置	Save location
+指定文件夹	Choose folder
+这个位置写不进去（受控文件夹访问 / 权限），压缩会失败	This folder is not writable (Controlled Folder Access / permissions); compression will fail
+改到程序目录	Use app folder
+在程序旁边建一个「输出」文件夹，那个位置通常允许写	Creates an “Output” folder next to the app, which is usually writable
+或在安全中心允许本程序	or allow SpryPic in Windows Security
+重命名格式	Rename format
+原文件名（不含扩展名）	Original file name (without extension)
+后缀输入框里的内容，如 _min	The suffix field, e.g. _min
+批次序号，位数随队列规模自动扩展	Batch index; digit width grows with the queue
+源文件修改日期，形如 20241214	Source file modified date, e.g. 20241214
+缩放后的宽度（像素）	Resized width (pixels)
+缩放后的高度（像素）	Resized height (pixels)
+源文件所在文件夹名	Source folder name
+后缀	Suffix
+例：	e.g. 
+重名时	On conflict
+正在覆盖原图	Overwriting originals
+源文件会被直接改写，没有撤销。这项不会被记住，下次打开自动回到「加后缀另存」。	Source files are overwritten directly with no undo. This choice is never remembered; next launch returns to “add suffix and save as new”.
+其他	Other
+相机、镜头、时间、GPS 原样带走，方向和宽高按新尺寸改。	Camera, lens, date and GPS are carried over; orientation and dimensions follow the new size.
+注意：GPS 位置也会保留，对外发图前想清楚。	Note: GPS location is preserved too — keep that in mind before sharing.
+保留 EXIF	Keep EXIF
+并发数	Concurrency
+已套用预设「{}」	Preset “{}” applied
+已恢复默认参数（保存位置保持不变）	Defaults restored (save location kept)
+跟随系统（Segoe UI + 微软雅黑）	Follow system (Segoe UI)
+列表来自系统已安装字体；所选字体缺汉字时回退到微软雅黑	Listed from installed system fonts; missing CJK glyphs fall back to Microsoft YaHei
+设置	Settings
+外观	Appearance
+跟随系统	Follow system
+浅色	Light
+深色	Dark
+强调色	Accent color
+用「设置 → 个性化 → 颜色」里选的那个色	Uses the color chosen in Settings → Personalization → Colors
+界面字体	UI font
+处理	Processing
+默认 4。图大时可以拉到 8–12；再高只会抢同一块磁盘 IO	Default 4. For large images try 8–12; higher just contends for the same disk I/O
+更多	More
+界面语言	Language
+资源管理器右键菜单	Explorer context menu
+即将支持「用 SpryPic 压缩」	Coming soon: “Compress with SpryPic”
+维护	Maintenance
+配置文件	Config file
+打开目录	Open folder
+当前参数与外观都记在这里	Current parameters and appearance are stored here
+恢复初始设置	Reset to defaults
+参数与外观回到出厂，自定义预设保留	Factory defaults restored; custom presets kept
+已恢复初始设置	Settings restored to defaults
+正在处理中	Processing in progress
+已完成 {} / {}，还有 {} 张没处理完。	Completed {} / {}, {} still unfinished.
+现在退出会中断这批任务；已完成的结果已经保存。要退出还是继续处理？	Quitting now will interrupt this batch; finished results are already saved. Quit or keep processing?
+继续处理	Keep going
+退出程序	Quit
+参数与外观会回到出厂状态，自定义预设保留。确定要恢复吗？	Parameters and appearance will return to defaults; custom presets are kept. Continue?
+恢复	Reset
+取消	Cancel
+保存为预设	Save as preset
+把当前这套参数存下来，以后一键套用。	Save the current settings for one-click reuse.
+例如：公众号配图	e.g. Blog cover
+名字不能为空	Name can't be empty
+和内嵌预设同名了，换一个	Clashes with a built-in preset — pick another name
+已有同名预设，保存会覆盖它	A preset with this name exists; saving will overwrite it
+将保存为「{}」	Will be saved as “{}”
+保存	Save
+未选择图片	No image selected
+压缩后	Compressed
+水印预览	Watermark preview
+未处理	Not processed
+SpryPic：{}（已加入 {} 张）	SpryPic: {} ({} added)
+已加入 {} 张（{}）	Added: {} ({})
+图片超过单次上限 {} 张，只取了前 {} 张	Folder has more than {} images; only the first {} were taken
+子目录超过 {} 层的部分没有读取	Subfolders deeper than {} levels were not read
+本地批量压图与加水印 · 不联网	Local batch compress & watermark · offline
+待处理	Pending
+处理中	Working
+完成	Done
+已跳过	Skipped
+失败	Failed
+保持清晰	Keep detail
+文件更小	Smaller file
+指定大小	Target size
+保持原格式	Keep original format
+按像素	By pixels
+按长边	By long edge
+框内适配	Fit in box
+统一宽度	Fixed width
+统一高度	Fixed height
+精确宽高	Exact W×H
+缩进 宽×高 的框内，比例不变，整张都能放下	Fit inside a W×H box, keep proportions, whole image visible
+宽度统一为设定值，高度按每张各自比例算	All images share the set width; height follows each image's ratio
+高度统一为设定值，宽度按每张各自比例算	All images share the set height; width follows each image's ratio
+宽高都按设定值，比例不同的图会被拉伸	Both width and height are fixed; images with another ratio get stretched
+加后缀另存	Add suffix
+覆盖原图	Overwrite original
+跳过同名	Skip duplicates
+原文件名	Original name
+文件夹名+序号	Folder name + index
+质量 {}	Quality {}
+不改尺寸	No resize
+{}×{} 以内	Within {}×{}
+写入会话失败：{}	Could not write session: {}
+网页发布	Web publish
+微信推送	WeChat post
+邮件 ≤500KB	Email ≤500KB
+只压体积	Shrink only
+{} · 目标 {}（候选位置都试过了：{}）	{} · target {} (all candidate locations tried: {})
+创建配置目录失败：{}	Could not create config folder: {}
+写入配置失败：{}	Could not write config: {}
+替换配置失败：{}	Could not replace config: {}
+# SpryPic 设置	# SpryPic settings
+# 这个文件由程序自动维护，也可以手动改；删掉它就恢复出厂设置。	# This file is maintained automatically; you can edit it by hand, or delete it to restore defaults.
+# 「重名时 = 覆盖原图」属于危险操作，永远不会被写在这里。	# “On conflict = Overwrite original” is dangerous and is never written here.
+PNG 编码失败：{}	PNG encoding failed: {}
+图片尺寸为 0，无法编码	Image has zero size and can't be encoded
+PNG 量化失败：算不出调色板	PNG quantization failed: could not compute a palette
+PNG 量化失败：{}	PNG quantization failed: {}
+PNG 量化失败：量化器没有返回结果	PNG quantization failed: quantizer returned nothing
+跟随原图格式：JPEG 仍是 JPEG，PNG 仍是 PNG	Same as source format: JPEG stays JPEG, PNG stays PNG
+JPEG 体积小、兼容性最好，适合照片	Small files with the best compatibility — great for photos
+PNG 无损 + 透明通道，适合图标、截图	Lossless with alpha support — great for icons and screenshots
+WebP 比 JPEG 小 25%~35%，现代软件都支持	25–35% smaller than JPEG; supported by all modern software
+AVIF 体积最小，目前还没接入编码器	Smallest files, but the encoder isn't wired up yet
+滚轮缩放 · 拖动平移 · {}×  ·  双击复位	Scroll to zoom · drag to pan · {}×  ·  double-click to reset
+滚轮缩放查看细节	Scroll to zoom in for detail
+滚轮缩放 · 拖动平移 · 拖动中间线对比	Scroll to zoom · drag to pan · drag the divider to compare
+拖入图片或文件夹	Drop images or a folder
+或点击选择文件	or click to choose files
+支持 JPG / PNG / WebP / GIF / BMP / TIFF	Supports JPG / PNG / WebP / GIF / BMP / TIFF
+十六进制	Hex
+、	, 
+读取失败：{}	Read failed: {}
+无法解码：{}	Could not decode: {}
+解码中…	Decoding…
+解码失败	Could not decode image
+选择一张图片预览	Select an image to preview
+上一张	Previous image
+下一张	Next image
+开始 / 暂停	Start / pause
+排序与筛选	Sort & filter
+最小化	Minimize
+最大化	Maximize
+还原	Restore
+关闭	Close
+关于	About
+全屏预览	Fullscreen preview
+退出全屏预览	Exit fullscreen
+{} · {}	{} · {}
+{} {} · {}	{} {} · {}
+已完成 {} / {}，还有 {} 张没处理完。现在退出会中断这批任务；已完成的结果已经保存。要退出还是继续处理？	Done {} / {}; {} still pending. Quitting now stops this batch; finished results are already saved. Quit or keep processing?
+跟随系统（内置字体）	Follow system (built-in font)
+搜索字体	Search fonts
+更改字体后重启生效	Restart to apply the new font
+缩放后体积仍略大于原图	Resized output is still slightly larger than the original
+缩放后为避免比原图更大，质量从 {} 自动降到 {}	Resized output would exceed the original; quality lowered from {} to {}
+缩放后体积仍略大于原图（质量已降到 {}）	Resized output is still slightly larger than the original (quality lowered to {})
+无法识别格式	Unrecognized format
+滚轮缩放 · 拖动平移 · 拖动圆形手柄对比 · {}×  ·  双击复位	Scroll to zoom · drag to pan · drag the round handle to compare · {}×  ·  double-click to reset
+滚轮缩放 · 拖动圆形手柄对比	Scroll to zoom · drag the round handle to compare
+字体	Font
+默认（微软雅黑 UI）	Default (Microsoft YaHei UI)
+高画质档改用 4:2:0 色度采样以避免体积变大	Switched to 4:2:0 chroma subsampling at high quality to avoid a larger file
