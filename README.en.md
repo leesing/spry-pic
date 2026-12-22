@@ -70,6 +70,31 @@ cargo test --release
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
 ```
 
+## Acknowledgements
+
+SpryPic stands on the shoulders of excellent open-source projects (all third-party code and assets remain under their own licenses):
+
+- **UI**: [CPUI](https://github.com/DEEIX-AI/cpui) (all UI since 2.0, pure CPU rendering), [egui](https://github.com/emilk/egui) (1.x UI, kept at tag `v1.3.0`)
+- **Encoders / image processing**:
+  - [mozjpeg](https://github.com/mozilla/mozjpeg), [mozjpeg-rs](https://github.com/imazen/mozjpeg-rs), [mozjpeg-sys](https://github.com/kornelski/mozjpeg-sys): lossy JPEG encoding and coefficient-level lossless recompression
+  - [libwebp](https://chromium.googlesource.com/webm/libwebp) via [libwebp-sys2](https://github.com/qnighy/libwebp-sys2-rs): WebP encode / decode
+  - [oxipng](https://github.com/oxipng/oxipng), [libdeflate](https://github.com/ebiggers/libdeflate): lossless PNG optimisation
+  - [rav1e](https://github.com/xiph/rav1e) via [ravif](https://github.com/kornelski/cavif-rs), and [rav1d](https://github.com/memorysafety/rav1d) via [avif-decode](https://github.com/kornelski/avif-decode): AVIF encode / decode
+  - [image-rs/image](https://github.com/image-rs/image), [zune-image](https://github.com/etemesi254/zune-image) (zune-jpeg), [png](https://github.com/image-rs/image-png): generic decoding and DCT-scaled JPEG decode
+  - [quantette](https://github.com/IanManske/quantette), [palette](https://github.com/Ogeon/palette): lossy PNG palette quantization
+- **Algorithm reference**: [Caesium / libcaesium](https://github.com/Lymphatus/libcaesium) (Apache-2.0) — benchmark and source of ideas for JPEG lossless recompression, ICC pass-through, PNG palette quantization and the anti-inflation guard. Our implementation is independent and copies none of its code; see `docs/CAESIUM_RESEARCH.md`.
+- **Fonts & icons**: see `assets/`; copyrights belong to their respective authors.
+
+## Sponsor
+
+If SpryPic saves you time, you can buy me a coffee. Early donations go entirely toward LLM tokens — much of the polish in this project was ground out token by token with DeepSeek.
+
+<p align="center">
+  <img src="docs/sponsor-alipay.jpg" width="340" alt="Alipay sponsor QR code">
+</p>
+
+<p align="center">Scan with Alipay · 冷月(**星)</p>
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

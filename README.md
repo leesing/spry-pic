@@ -130,6 +130,33 @@ CI（`.github/workflows/build.yml`）在 `main` 推送 / PR 时编译、跑测�
 
 完全本地运行：不联网、不上传、无遥测；只有你主动点击「打开输出目录」或关于页链接时才会调用系统程序。
 
+## 致谢
+
+本项目站在一批优秀开源项目的肩膀上，感谢各位作者与维护者（第三方代码与资源版权、许可归各自作者所有）：
+
+- **界面框架**：[CPUI](https://github.com/DEEIX-AI/cpui)（2.0 起全部界面，纯 CPU 软件渲染）、[egui](https://github.com/emilk/egui)（1.x 界面，保留在 `v1.3.0`）
+- **编码 / 图像处理**：
+  - [mozjpeg](https://github.com/mozilla/mozjpeg)、[mozjpeg-rs](https://github.com/imazen/mozjpeg-rs)、[mozjpeg-sys](https://github.com/kornelski/mozjpeg-sys)：JPEG 有损编码与系数级无损重压
+  - [libwebp](https://chromium.googlesource.com/webm/libwebp)（经 [libwebp-sys2](https://github.com/qnighy/libwebp-sys2-rs)）：WebP 编解码
+  - [oxipng](https://github.com/oxipng/oxipng)、[libdeflate](https://github.com/ebiggers/libdeflate)：PNG 无损压缩
+  - [rav1e](https://github.com/xiph/rav1e)（经 [ravif](https://github.com/kornelski/cavif-rs)）、[rav1d](https://github.com/memorysafety/rav1d)（经 [avif-decode](https://github.com/kornelski/avif-decode)）：AVIF 编码与解码
+  - [image-rs/image](https://github.com/image-rs/image)、[zune-image](https://github.com/etemesi254/zune-image)（zune-jpeg）、[png](https://github.com/image-rs/image-png)：通用解码与 JPEG DCT 降采样
+  - [quantette](https://github.com/IanManske/quantette)、[palette](https://github.com/Ogeon/palette)：有损 PNG 调色板量化
+- **算法思路参考**：[Caesium / libcaesium](https://github.com/Lymphatus/libcaesium)（Apache-2.0）——在 JPEG 无损重压、ICC 透传、PNG 调色板量化与「不压大」体积守卫上做了对标与调研；本项目为独立实现，未拷贝其代码。调研记录见 [`docs/CAESIUM_RESEARCH.md`](docs/CAESIUM_RESEARCH.md)。
+- **字体与图标资源**：见 `assets/`，版权归各自作者。
+
+## 赞助
+
+如果这个工具帮你省了时间，可以请我喝杯咖啡。
+**前期赞助会全部用来购买大模型 token**——这个项目从界面到文档，
+很多细活是拿 DeepSeek 的 token 一点点磨出来的。
+
+<p align="center">
+  <img src="docs/sponsor-alipay.jpg" width="340" alt="支付宝赞助二维码">
+</p>
+
+<p align="center">支付宝扫一扫 · 冷月(**星)</p>
+
 ## 许可
 
 MIT（见 [LICENSE](LICENSE)）。
