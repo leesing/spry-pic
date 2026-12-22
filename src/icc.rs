@@ -43,6 +43,8 @@ impl Icc {
             Container::Jpeg => self.into_jpeg(bytes),
             Container::Png => self.into_png(bytes),
             Container::Webp => self.into_webp(bytes, dims),
+            // AVIF 的 ICC 走 `colr(prof)` 盒，暂未接入（保持原样输出）
+            Container::Avif => bytes,
         }
     }
 

@@ -26,6 +26,8 @@ pub enum Container {
     Jpeg,
     Png,
     Webp,
+    /// AVIF：EXIF 由编码器（ravif `with_exif`）写进 meta 项，不走后置挂接
+    Avif,
 }
 
 pub struct Exif {
@@ -47,6 +49,11 @@ impl Exif {
         let mut me = Self { tiff };
         me.normalize();
         Some(me)
+    }
+
+    /// 裸 TIFF 数据（AVIF 编码器要自己塞进文件）
+    pub fn raw(&self) -> &[u8] {
+        &self.tiff
     }
 
     /// 塞回文件时大概要多出多少字节。目标体积模式下用它先把预算扣掉。
@@ -89,6 +96,8 @@ impl Exif {
             Container::Jpeg => self.into_jpeg(bytes),
             Container::Png => self.into_png(bytes),
             Container::Webp => self.into_webp(bytes, dims),
+            // AVIF 在编码时通过 `avif::with_exif` 带上，这里不再二次注入
+            Container::Avif => bytes,
         }
     }
 

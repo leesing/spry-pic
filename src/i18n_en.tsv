@@ -356,3 +356,16 @@ AVIF 体积最小，目前还没接入编码器	Smallest files, but the encoder 
 转换格式后为不比原图大，质量从 {} 自动降到 {}	To keep the converted file no larger than the original, quality was lowered from {} to {}
 转换后体积仍略大于原图（质量已降到 {}）	Converted file is still slightly larger than the original (quality lowered to {})
 转换为 PNG 后体积大于原图	PNG output is larger than the original
+尺寸为 0	Size is 0
+尺寸超过 32768 px	Size exceeds 32768 px
+空图像	Empty image
+AVIF 解码结果尺寸不匹配	AVIF decoded size mismatch
+AVIF 编码失败：{}	AVIF encoding failed: {}
+AVIF 解码失败：{}	AVIF decoding failed: {}
+JPEG 无损重压：不改画质，体积再小 {} 字节（{}%）	Lossless JPEG recompression: no quality change, {} bytes smaller ({}%)
+JPEG 已是最优结果，无损重压未改动文件	JPEG is already optimal; lossless recompression left the file unchanged
+AVIF 体积最小（比 JPEG 小一半左右），编码较慢，现代浏览器/系统相册支持	AVIF is the smallest (about half of JPEG); encoding is slower; supported by modern browsers and system galleries
+只重编霍夫曼表与扫描脚本，像素逐字节不变；仅对未缩放、未加水印、输出仍为 JPEG 的图片生效	Re-encodes only Huffman tables and scan script; pixels stay byte-identical. Applies only to unscaled JPEG outputs without watermark
+目标体积模式、加水印或缩放时按常规压缩处理	Uses normal compression in target-size mode, with a watermark, or when resizing
+JPEG 无损重压	Lossless JPEG recompression
+已按新参数继续处理…	Resumed with the new settings…

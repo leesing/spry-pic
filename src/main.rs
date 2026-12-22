@@ -13,12 +13,14 @@
 // Windows 发布版不显示控制台窗口（官方分发指引）：调试版保留控制台方便看日志
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod avif;
 mod bench;
 mod encode;
 mod exif;
 mod fontlist;
 mod i18n;
 mod icc;
+mod jpegopt;
 mod model;
 mod persist;
 mod png;
@@ -58,8 +60,11 @@ const TITLEBAR_H: f32 = 44.0;
 const STATUS_H: f32 = 64.0;
 const CAPTION_W: f32 = 46.0;
 const CAPTION_H: f32 = TITLEBAR_H;
-/// 缩略图预取：队列可见区之外再多算这么多行，滚动时不会一路转圈
-const THUMB_PREFETCH: usize = 24;
+/// 缩略图预取：可见区之外再多算这么多行，滚动时不会一路转圈（以前固定预取 24 行，
+/// 大图解码慢时把队列堵住，可见行反而迟迟出不来）
+const THUMB_PREFETCH: usize = 4;
+/// 刚入队时先算前多少张（首屏 + 少数几行；其余由队列面板按可见范围补单）
+const THUMB_INITIAL: usize = 12;
 /// 强调色色板（与 egui 版一致的 6 个色）
 const ACCENT_SWATCHES: [u32; 6] = [0x2F6BFF, 0x7A5AF8, 0x189A70, 0xE07A1F, 0xD33A40, 0x0E8FB5];
 
@@ -141,6 +146,8 @@ struct SpryApp {
     last_elapsed: Duration,
     /// 这批任务开跑时的参数指纹：参数改了以后旧的输出不再代表当前设置
     last_run_rev: Option<u64>,
+    /// 当前运行使用的并发数（暂停期间可以改；恢复时据此重配线程池）
+    run_concurrency: u32,
 
     thumbs: Option<Worker>,
     thumb_rx: Option<Receiver<thumbs::Msg>>,
@@ -268,6 +275,7 @@ impl SpryApp {
             started_at: None,
             last_elapsed: Duration::ZERO,
             last_run_rev: None,
+            run_concurrency: 4,
             thumbs: None,
             thumb_rx: None,
             waker: None,
@@ -616,6 +624,14 @@ impl SpryApp {
                             it.status = ItemStatus::Working;
                         }
                     }
+                    Msg::Interrupted(i) => {
+                        // 暂停 / 停止打断：任务已放回队首（停止则丢弃），这一项回到待处理
+                        if let Some(it) = self.items.get_mut(i) {
+                            if it.status == ItemStatus::Working {
+                                it.status = ItemStatus::Pending;
+                            }
+                        }
+                    }
                     Msg::Done(i, o) => {
                         if let Some(it) = self.items.get_mut(i) {
                             if o.skipped {
@@ -634,6 +650,7 @@ impl SpryApp {
                             it.quality = Some(o.quality);
                             it.colors = o.colors;
                             it.note = o.note.clone();
+                            it.run_rev = self.last_run_rev;
                         }
                         if self.auto_follow {
                             self.selected = i;
@@ -644,6 +661,7 @@ impl SpryApp {
                         if let Some(it) = self.items.get_mut(i) {
                             it.status = ItemStatus::Failed;
                             it.note = Some(e);
+                            it.run_rev = self.last_run_rev;
                         }
                         if self.auto_follow {
                             self.selected = i;
@@ -736,8 +754,10 @@ impl SpryApp {
             for (idx, path) in &queued {
                 worker.push(self.epoch, *idx, path, Kind::Meta);
             }
-            // 首屏 + 预取窗口的缩略图立刻下单（Worker 里缩略图优先于 Meta）
-            for (idx, path) in queued.iter().take(THUMB_PREFETCH) {
+            // 首屏的缩略图立刻下单（Worker 里缩略图优先于 Meta）；
+            // 标记 thumb_req，避免队列面板首帧再重复推一遍同样的缩略图任务
+            for (idx, path) in queued.iter().take(THUMB_INITIAL) {
+                self.items[*idx].thumb_req = true;
                 worker.push(self.epoch, *idx, path, Kind::Thumb);
             }
         }
@@ -841,6 +861,7 @@ impl SpryApp {
         self.follow_scroll_paused = false;
         self.finish_scroll = false;
         self.last_run_rev = Some(settings_rev(&settings));
+        self.run_concurrency = settings.concurrency;
         // 开始处理后预览先显示第一张（带加载遮罩）；之后跟着「刚完成的一张」走
         if let Some(first) = jobs.first() {
             self.selected = first.idx;
@@ -871,6 +892,15 @@ impl SpryApp {
         if let Some(pool) = self.pool.as_ref() {
             pool.pause(true);
         }
+        // 被打断的在途项先退回待处理（后台确认后也会发 Interrupted）
+        for it in &mut self.items {
+            if it.status == ItemStatus::Working {
+                it.status = ItemStatus::Pending;
+            }
+        }
+        // 暂停就回收：清掉预览解码缓存里的历史大图 + 归还已释放的工作集
+        self.preview.trim_caches();
+        encode::trim_working_set();
         if self.phase == Phase::Running {
             self.phase = Phase::Paused;
             self.notify(
@@ -882,18 +912,33 @@ impl SpryApp {
     }
 
     fn resume_run(&mut self) {
+        let rev = settings_rev(&self.settings);
+        let conc = self.settings.concurrency;
+        let changed = self.last_run_rev != Some(rev) || self.run_concurrency != conc;
         if let Some(pool) = self.pool.as_ref() {
+            // 暂停期间改过参数 / 并发数：剩余任务按新参数重写，线程数跟着调
+            if changed {
+                pool.reconfigure(self.settings.clone(), conc as usize);
+            }
             pool.pause(false);
+        }
+        if changed {
+            self.last_run_rev = Some(rev);
+            self.run_concurrency = conc;
         }
         if self.phase == Phase::Paused {
             self.phase = Phase::Running;
-            self.notify(String::from(t("继续处理…")), ToastTone::Info);
+            let msg = if changed {
+                String::from(t("已按新参数继续处理…"))
+            } else {
+                String::from(t("继续处理…"))
+            };
+            self.notify(msg, ToastTone::Info);
         }
     }
 
     fn stop(&mut self) {
         if let Some(pool) = self.pool.take() {
-            pool.pause(false);
             pool.cancel();
         }
         for it in &mut self.items {
@@ -901,6 +946,8 @@ impl SpryApp {
                 it.status = ItemStatus::Pending;
             }
         }
+        self.preview.trim_caches();
+        encode::trim_working_set();
         if matches!(self.phase, Phase::Running | Phase::Paused) {
             self.phase = Phase::Idle;
         }
@@ -916,9 +963,10 @@ impl SpryApp {
 
     fn clear_queue(&mut self) {
         if let Some(pool) = self.pool.take() {
-            pool.pause(false);
             pool.cancel();
         }
+        self.preview.trim_caches();
+        encode::trim_working_set();
         for item in self.items.iter_mut() {
             item.reset();
         }
@@ -1072,7 +1120,7 @@ impl SpryApp {
         let item = self.items.get(self.selected);
         let before = item.and_then(|i| i.path.clone());
         let after = item.and_then(|i| {
-            if i.out_path.is_some() && self.last_run_rev == Some(rev) {
+            if i.out_path.is_some() && i.run_rev == Some(rev) {
                 i.out_path.clone()
             } else {
                 None
@@ -1716,9 +1764,10 @@ impl SpryApp {
                     if follow && !paused_follow && !manual_scroll && selected < n {
                         ui.scroll_to_row(&list_resp, selected);
                     }
-                    // 预取：可见区顶部起再往后 24 行，滚动时不至于一路转圈
+                    // 预取：只算可见行 + 下方几行（大图解码慢，排太多反而堵住当前屏）
                     let (top, _) = ui.top_row(&list_resp);
-                    let end = (top + THUMB_PREFETCH).min(n);
+                    let visible = ((list_resp.rect().h / ROW_HEIGHT).ceil() as usize).clamp(1, 40);
+                    let end = (top + visible + THUMB_PREFETCH).min(n);
                     for i in top..end {
                         let it = &mut items[i];
                         if it.thumb.is_none() && !it.thumb_req && !it.thumb_failed {
@@ -2100,6 +2149,19 @@ impl SpryApp {
                 String::from(t("已恢复默认参数（保存位置保持不变）")),
                 ToastTone::Info,
             );
+        }
+        // 暂停中改了参数或并发数：立即改写排队任务的参数并调整 worker 数，
+        // 这样点「继续」时剩下的任务就按新参数跑
+        if self.phase == Phase::Paused {
+            let rev = settings_rev(&self.settings);
+            let conc = self.settings.concurrency;
+            if self.last_run_rev != Some(rev) || self.run_concurrency != conc {
+                if let Some(pool) = self.pool.as_ref() {
+                    pool.reconfigure(self.settings.clone(), conc as usize);
+                }
+                self.last_run_rev = Some(rev);
+                self.run_concurrency = conc;
+            }
         }
     }
 
@@ -3153,6 +3215,7 @@ fn compress_card(
             OutFormat::Jpeg => 1usize,
             OutFormat::Png => 2,
             OutFormat::Webp => 3,
+            OutFormat::Avif => 4,
             _ => 0,
         };
         let fopts = [
@@ -3160,6 +3223,7 @@ fn compress_card(
             (1usize, "JPEG"),
             (2usize, "PNG"),
             (3usize, "WebP"),
+            (4usize, "AVIF"),
         ];
         let fmt_resp = ui
             .select(&mut fmt_idx, &fopts)
@@ -3171,6 +3235,7 @@ fn compress_card(
             1 => OutFormat::Jpeg,
             2 => OutFormat::Png,
             3 => OutFormat::Webp,
+            4 => OutFormat::Avif,
             _ => OutFormat::Keep,
         };
             });
@@ -3811,6 +3876,12 @@ fn other_card(ui: &mut Ui<'_>, s: &mut Settings, open: &mut bool, focused: &mut 
             t("注意：GPS 位置也会保留，对外发图前想清楚。")
         );
         switch_row(ui, t("保留 EXIF"), &mut s.keep_exif, &exif_tip);
+        let jl_tip = format!(
+            "{}\n{}",
+            t("只重编霍夫曼表与扫描脚本，像素逐字节不变；仅对未缩放、未加水印、输出仍为 JPEG 的图片生效"),
+            t("目标体积模式、加水印或缩放时按常规压缩处理")
+        );
+        switch_row(ui, t("JPEG 无损重压"), &mut s.jpeg_lossless, &jl_tip);
         slider_row(ui, t("并发数"), &mut s.concurrency, 1..=16, "");
         let _ = focused;
             });
@@ -4196,6 +4267,11 @@ fn parse_cli(settings: &mut Settings) -> Cli {
                 }
                 continue;
             }
+            "--jpeg-lossless" => {
+                settings.jpeg_lossless = true;
+                overrides = true;
+                continue;
+            }
             "--report" => {
                 // 无窗口批处理由 main() 预先识别并处理，这里只吞掉参数值
                 let _ = args.next();
@@ -4355,7 +4431,7 @@ fn format_desc(f: OutFormat) -> &'static str {
         OutFormat::Jpeg => t("JPEG 体积小、兼容性最好，适合照片"),
         OutFormat::Png => t("PNG 无损 + 透明通道，适合图标、截图"),
         OutFormat::Webp => t("WebP 比 JPEG 小 25%~35%，现代软件都支持"),
-        OutFormat::Avif => t("AVIF 体积最小，目前还没接入编码器"),
+        OutFormat::Avif => t("AVIF 体积最小（比 JPEG 小一半左右），编码较慢，现代浏览器/系统相册支持"),
     }
 }
 
@@ -4378,6 +4454,7 @@ fn settings_rev(s: &Settings) -> u64 {
         .hash(&mut h);
     (
         s.keep_exif,
+        s.jpeg_lossless,
         s.wm_on,
         s.wm_only,
         s.wm_kind,
@@ -4522,6 +4599,7 @@ fn ext_for_sample(s: &Settings) -> &'static str {
         OutFormat::Jpeg => ".jpg",
         OutFormat::Png => ".png",
         OutFormat::Webp => ".webp",
+        OutFormat::Avif => ".avif",
         _ => ".jpg",
     }
 }

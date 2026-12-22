@@ -240,6 +240,23 @@ fn probe_image(bytes: &[u8]) -> Result<(image::ImageFormat, (u32, u32), image::m
 fn load_preview(path: &PathBuf) -> Result<Arc<Content>, String> {
     let bytes = std::fs::read(path).map_err(|e| tf("读取失败：{}", &[&e]))?;
     let nbytes = bytes.len() as u64;
+    // AVIF（压缩输出结果）：image crate 不带 AV1 解码器，走 avif-decode（rav1d）
+    if crate::avif::is_avif(&bytes) {
+        let (w, h, rgba) = crate::avif::decode_rgba(&bytes)?;
+        let maxe = w.max(h);
+        let (raw, pw, ph) = if maxe > MAX_EDGE {
+            let di = image::DynamicImage::ImageRgba8(
+                image::RgbaImage::from_raw(w, h, rgba)
+                    .ok_or_else(|| String::from(t("AVIF 解码结果尺寸不匹配")))?,
+            );
+            let th = di.thumbnail(MAX_EDGE, MAX_EDGE).into_rgba8();
+            let (nw, nh) = th.dimensions();
+            (th.into_raw(), nw, nh)
+        } else {
+            (rgba, w, h)
+        };
+        return Ok(Arc::new(content_from_rgba(raw, pw, ph, nbytes, path.clone(), None)?));
+    }
     let (fmt, _dims, orientation) = probe_image(&bytes)?;
 
     // JPEG 走降采样 IDCT：只解预览需要的大小；失败再退回通用路径
@@ -465,6 +482,13 @@ fn file_stamp(path: &Path) -> Option<(u64, u64)> {
 }
 
 impl Cache {
+    /// 清空缓存（暂停 / 停止时释放最多 128 MiB 的解码结果；当前显示图层仍保留）
+    fn clear(&mut self) {
+        self.map.clear();
+        self.bytes = 0;
+        self.tick = 0;
+    }
+
     fn new() -> Self {
         Self {
             map: HashMap::new(),
@@ -782,6 +806,15 @@ impl PreviewPane {
     /// 预览层是否还在解码（原图或结果）。
     pub fn is_loading(&self) -> bool {
         self.before_loading || self.after_loading
+    }
+
+    /// 暂停 / 停止时回收内存：清掉 LRU 解码缓存、取消排队中的水印重算
+    ///（当前显示的两个图层保留，恢复后还能继续看，只是切回旧图需要重新解码）。
+    pub fn trim_caches(&mut self) {
+        self.cache.clear();
+        if self.wm_loading {
+            self.wm_slot.cancel();
+        }
     }
 
     /// 是否已经有可显示的图层（旧图占位也算，用来避免切图时盖遮罩）。

@@ -27,7 +27,14 @@ image = { version = "0.25", default-features = false, features = [
 mozjpeg-rs = { version = "0.9", default-features = false }
 # 预览用 zune-jpeg 的 DCT 降采样解码（只解 1/2、3/8 等小尺寸），比全量解码快数倍
 zune-jpeg = "0.5"
+png = { version = "0.18", default-features = false }
 libwebp-sys2 = { version = "0.2", features = ["static"] }
+# AVIF 输出：ravif（rav1e 纯 Rust AV1 编码）；解码预览：avif-decode（rav1d 纯 Rust AV1 解码）
+ravif = { version = "0.13", default-features = false, features = ["threading"] }
+avif-decode = { version = "3.0.0", default-features = false }
+# JPEG 系数级无损重压：mozjpeg 的 jpegtran 路径（C 源码静态编译；不用 SIMD 以免依赖 nasm）
+mozjpeg-sys = { version = "=2.2.4-beta.1", default-features = false, features = ["unwinding", "jpegtran"] }
+libc = "0.2"
 oxipng = { version = "10", default-features = false }
 quantette = { version = "0.6", default-features = false, features = ["std", "kmeans"] }
 palette = { version = "0.7", default-features = false, features = [
@@ -46,6 +53,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_Shell",
     "Win32_Globalization",
     "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
 ] }
 
 # 仅测试里造样本图用（写基线 JPEG 夹具）

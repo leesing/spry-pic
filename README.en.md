@@ -16,11 +16,12 @@ SpryPic is a desktop batch image compressor and watermarker for Windows, written
 
 ## Highlights
 
-- **Sizes**: installer ≈ 5.2 MB; portable exe ≈ 10.6 MB.
+- **Sizes**: installer ≈ 6.6 MB; portable exe ≈ 16.8 MB.
 - **Rendering**: CPUI 0.4.3 software rendering (Windows GDI presentation); no GPU driver dependency.
 - **Encoders**: real encoders for every format — mozjpeg-rs (progressive + trellis + 2-pass Huffman) for JPEG,
   libwebp (`method=5`, sharp YUV, lossless alpha) for WebP, oxipng preset 3 with invisible-RGB cleanup for lossless PNG,
-  median-cut palette quantization (quantette) for lossy PNG.
+  median-cut palette quantization (quantette) for lossy PNG, coefficient-level lossless JPEG recompression via mozjpeg
+  transcode, and AVIF via `ravif` (pure-Rust rav1e, speed 10).
 - **Parallel batch**: worker pool (default 4 threads, 1–16), per-item progress and savings.
 - **Preview**: dual-layer before/after view with a draggable round handle, wheel zoom, pan; DCT-scaled JPEG previews with an LRU cache.
 - **Live watermark preview**: right-side layer recomputed in the background as you edit watermark settings.
@@ -42,15 +43,25 @@ SpryPic is a desktop batch image compressor and watermarker for Windows, written
 ## Features
 
 - Quality mode (0–100, 100 = lossless) and target-size mode (KB), with quick presets.
-- Output format: keep / JPEG / PNG / WebP.
+- Output format: keep / JPEG / PNG / WebP / AVIF.
 - Resize: percent / long edge / exact box / custom width & height, lock aspect ratio, never upscale.
 - Watermark: text or image, 9-grid placement, opacity, rotation, tiling & spacing, margin, color, `{name}` / `{date}` tokens, system font picker, watermark-only mode.
 - EXIF (orientation reset, dimensions rewritten) and ICC pass-through.
 - Anti-inflation guard for same-format, watermarked, resized and cross-format outputs.
 - Filename templates, presets, pause/resume, session restore, output-directory write self-check, single instance, drag & drop.
 
+## Encoding & performance upgrades in 2.0.0
+
+- Real format is detected by magic bytes across encoding too: a 4K ".png" that is actually JPEG drops from 20.1s to 1.0s and gets a `.jpg` output.
+- Thumbnails use downscaled decoding: JPEG DCT scaling, streaming PNG sampling, direct BMP row reads and scaled WebP decoding.
+- Pausing/stopping aborts in-flight work immediately (cooperative cancel), workers sleep on a condvar (idle CPU ≈ 0) and the working set is trimmed.
+  Changing settings/concurrency while paused rewrites pending jobs and resizes the pool; remaining items finish with the new settings.
+- JPEG coefficient-level lossless recompression (Other → JPEG lossless / `--jpeg-lossless`): 3.6–9.8% smaller on real JPEGs, pixels byte-identical.
+- AVIF output via `ravif` with preview decoding via `avif-decode`.
+
 ## Build
 
+Requires Rust stable, MSVC C toolchain (`mozjpeg-sys`) and **NASM** on PATH for `rav1d` assembly.
 ```bash
 cargo build --release      # -> target/release/SpryPic.exe
 cargo test --release

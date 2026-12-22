@@ -100,6 +100,9 @@ pub fn encode(img: &DynamicImage, quality: u8) -> Result<Encoded, String> {
 /// `optimize_alpha = true`：alpha=0 的不可见像素 RGB 允许清成统一值（显示结果完全一致），
 /// 对带透明底的印章 / logo 多省 10% 上下（分公司公章 240K→207K）。
 pub fn encode_lossless(img: &DynamicImage) -> Result<Vec<u8>, String> {
+    if crate::encode::cancelled() {
+        return Err(String::from(crate::encode::CANCELLED));
+    }
     let (w, h, color, depth, data) = planes(img);
     let raw = oxipng::RawImage::new(w, h, color, depth, data)
         .map_err(|e| tf("PNG 编码失败：{}", &[&e]))?;
@@ -113,6 +116,9 @@ pub fn encode_lossless(img: &DynamicImage) -> Result<Vec<u8>, String> {
 
 /// 有损档：量化到 `colors` 色调色板。
 pub fn encode_palette(img: &DynamicImage, colors: u16) -> Result<Encoded, String> {
+    if crate::encode::cancelled() {
+        return Err(String::from(crate::encode::CANCELLED));
+    }
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     let raw = rgba.as_raw();
@@ -132,6 +138,9 @@ pub fn encode_palette(img: &DynamicImage, colors: u16) -> Result<Encoded, String
     if let Some(out) = exact_palette(w, h, raw, &alpha_lut, &level_alpha, k) {
         return Ok(out);
     }
+    if crate::encode::cancelled() {
+        return Err(String::from(crate::encode::CANCELLED));
+    }
 
     // 真有那么多颜色才量化：调色板由自研的中位切分算（能切满用户要的色数），
     // 映射与抖动交给 quantette
@@ -142,6 +151,9 @@ pub fn encode_palette(img: &DynamicImage, colors: u16) -> Result<Encoded, String
     let palette = crate::quant::median_cut(&rgb, k);
     if palette.is_empty() {
         return Err(String::from(t("PNG 量化失败：算不出调色板")));
+    }
+    if crate::encode::cancelled() {
+        return Err(String::from(crate::encode::CANCELLED));
     }
     let palette_buf = PaletteBuf::new(
         palette
@@ -202,6 +214,9 @@ pub fn encode_palette(img: &DynamicImage, colors: u16) -> Result<Encoded, String
         indices[i] = pid;
     }
 
+    if crate::encode::cancelled() {
+        return Err(String::from(crate::encode::CANCELLED));
+    }
     let used_colors = palette.len() as u16;
     let bytes = encode_indexed(w, h, palette, indices)?;
     Ok(Encoded {
@@ -217,6 +232,9 @@ fn encode_indexed(
     palette: Vec<oxipng::RGBA8>,
     indices: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
+    if crate::encode::cancelled() {
+        return Err(String::from(crate::encode::CANCELLED));
+    }
     let raw = oxipng::RawImage::new(
         w,
         h,
@@ -252,6 +270,9 @@ fn exact_palette(
     let mut indices: Vec<u8> = vec![0u8; n];
 
     for i in 0..n {
+        if i & 0xFFFF == 0 && crate::encode::cancelled() {
+            return None;
+        }
         let px = &raw[i * 4..i * 4 + 4];
         let level = alpha_lut[px[3] as usize];
         // key 装得下：24 位颜色 + 4 位档位

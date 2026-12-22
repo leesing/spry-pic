@@ -42,6 +42,7 @@ pub struct Profile {
     pub long_edge: u32,
     pub no_upscale: bool,
     pub sharpen: bool,
+    pub jpeg_lossless: bool,
 }
 
 impl Profile {
@@ -60,6 +61,7 @@ impl Profile {
             long_edge: s.long_edge,
             no_upscale: s.no_upscale,
             sharpen: s.sharpen,
+            jpeg_lossless: s.jpeg_lossless,
         }
     }
 
@@ -78,6 +80,7 @@ impl Profile {
         s.long_edge = self.long_edge;
         s.no_upscale = self.no_upscale;
         s.sharpen = self.sharpen;
+        s.jpeg_lossless = self.jpeg_lossless;
     }
 
     /// 一句话摘要，显示在预设下拉里，不用点进去就知道大概是什么参数
@@ -111,7 +114,7 @@ impl Profile {
         format!("{fmt} · {comp} · {size}")
     }
 
-    fn kv(&self) -> [(&'static str, String); 13] {
+    fn kv(&self) -> [(&'static str, String); 14] {
         [
             ("mode", key_of_mode(self.mode)),
             ("target_kb", self.target_kb.to_string()),
@@ -126,6 +129,7 @@ impl Profile {
             ("long_edge", self.long_edge.to_string()),
             ("no_upscale", self.no_upscale.to_string()),
             ("sharpen", self.sharpen.to_string()),
+            ("jpeg_lossless", self.jpeg_lossless.to_string()),
         ]
     }
 }
@@ -638,6 +642,7 @@ fn apply_profile_kv(s: &mut Settings, k: &str, v: &str) {
         }
         "no_upscale" => s.no_upscale = v == "true",
         "sharpen" => s.sharpen = v == "true",
+        "jpeg_lossless" => s.jpeg_lossless = v == "true",
         _ => {}
     }
 }
@@ -826,7 +831,7 @@ fn format_of_key(v: &str) -> OutFormat {
         "jpeg" => OutFormat::Jpeg,
         "png" => OutFormat::Png,
         "webp" => OutFormat::Webp,
-        // AVIF 编码还没接；读到了也降级，免得每次开始都报错
+        "avif" => OutFormat::Avif,
         _ => OutFormat::Keep,
     }
 }
@@ -1028,7 +1033,7 @@ mod tests {
         let text = "[last]\nmode=???\nformat=avif\nwidth=abc\nconcurrency=999\n";
         let back = parse(text);
         assert_eq!(back.settings.mode, CompressMode::KeepDetail);
-        assert_eq!(back.settings.format, OutFormat::Keep, "AVIF 应降级为原格式");
+        assert_eq!(back.settings.format, OutFormat::Avif, "AVIF 输出格式应能读回");
         assert_eq!(back.settings.width, Settings::default().width);
         assert!(back.settings.concurrency <= 16);
     }

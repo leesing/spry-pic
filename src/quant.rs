@@ -70,7 +70,10 @@ pub fn median_cut(pixels: &[Srgb<u8>], k: usize) -> Vec<[u8; 3]> {
     // ---- 直方图 ----
     let mut count = vec![0u32; TOTAL];
     let mut sum = vec![[0u32; 3]; TOTAL];
-    for p in pixels {
+    for (pi, p) in pixels.iter().enumerate() {
+        if pi & 0xFFFF == 0 && crate::encode::cancelled() {
+            return Vec::new();
+        }
         let bin = [
             (p.red >> (8 - BITS)) as u32,
             (p.green >> (8 - BITS)) as u32,
@@ -124,6 +127,9 @@ pub fn median_cut(pixels: &[Srgb<u8>], k: usize) -> Vec<[u8; 3]> {
     // ---- 反复切分最「值钱」的箱子 ----
     // 优先级 = 像素数 × 体积：像素多的地方要照顾，颜色跨度大的地方也要照顾。
     while boxes.len() < k {
+        if crate::encode::cancelled() {
+            return Vec::new();
+        }
         let mut pick = None;
         let mut best_pri = 0u64;
         for (i, b) in boxes.iter().enumerate() {
@@ -201,6 +207,9 @@ fn refine(palette: Vec<[u8; 3]>, pixels: &[Srgb<u8>]) -> Vec<[u8; 3]> {
     let mut counts = vec![0u32; n];
 
     for _ in 0..ITERATIONS {
+        if crate::encode::cancelled() {
+            return Vec::new();
+        }
         for s in sums.iter_mut() {
             *s = [0.0; 3];
         }

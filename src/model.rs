@@ -43,6 +43,8 @@ pub struct QueueItem {
     pub out_path: Option<PathBuf>,
     /// 输出像素尺寸
     pub out_dims: Option<(u32, u32)>,
+    /// 这份结果是用哪一版参数（`settings_rev`）跑出来的；改过参数后旧结果不再当预览右层
+    pub run_rev: Option<u64>,
     /// 处理耗时（毫秒）
     pub ms: Option<u128>,
     /// 实际使用的质量档（PNG 无损档为 100）
@@ -72,6 +74,7 @@ impl QueueItem {
             out_size: None,
             out_path: None,
             out_dims: None,
+            run_rev: None,
             ms: None,
             quality: None,
             colors: None,
@@ -98,6 +101,7 @@ impl QueueItem {
         self.out_size = None;
         self.out_path = None;
         self.out_dims = None;
+        self.run_rev = None;
         self.ms = None;
         self.quality = None;
         self.colors = None;
@@ -131,8 +135,7 @@ pub enum OutFormat {
     Jpeg,
     Png,
     Webp,
-    /// 预留：AVIF 编码要引入 rav1e，暂未接入
-    #[allow(dead_code)]
+    /// AVIF（ravif 编码，预览用 avif-decode 解码）
     Avif,
 }
 
@@ -147,11 +150,12 @@ impl OutFormat {
         }
     }
 
-    pub const ALL: [OutFormat; 4] = [
+    pub const ALL: [OutFormat; 5] = [
         OutFormat::Keep,
         OutFormat::Jpeg,
         OutFormat::Png,
         OutFormat::Webp,
+        OutFormat::Avif,
     ];
 }
 
@@ -373,6 +377,8 @@ pub struct Settings {
     /// 只加水印、不压缩（忽略压缩参数，按原格式最高质量重编码）
     pub wm_only: bool,
     pub keep_exif: bool,
+    /// JPEG 无损重压：系数级重编霍夫曼/扫描，不改像素（仅对未缩放/未加水印、输出仍为 JPEG 时生效）
+    pub jpeg_lossless: bool,
     pub concurrency: u32,
 }
 
@@ -414,6 +420,7 @@ impl Default for Settings {
             wm_angle: 0,
             wm_only: false,
             keep_exif: true,
+            jpeg_lossless: false,
             concurrency: 4,
         }
     }

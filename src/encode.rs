@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use image::imageops::FilterType;
@@ -25,6 +25,52 @@ use crate::model::{clean_suffix, OUT_SAME_DIR};
 use crate::model::{target_dims, CompressMode, Conflict, OutFormat, Settings};
 use crate::png;
 
+// ---------------------------------------------------------------- 取消标记
+
+use std::cell::RefCell;
+
+thread_local! {
+    /// 当前工作线程正在跑的任务对应的取消标记（暂停 / 停止 / 重配参数时置位）
+    static CANCEL_TOKEN: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// 被暂停 / 停止打断时的固定错误标记（不进翻译表，Pool 用字符串相等区分「被打断」和真失败）
+pub const CANCELLED: &str = "\u{0}cancelled";
+
+/// 给一段工作设置线程级取消标记；离开作用域自动恢复（panic 也会恢复）
+pub fn with_cancel<R>(token: Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Arc<AtomicBool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CANCEL_TOKEN.with(|c| *c.borrow_mut() = self.0.take());
+        }
+    }
+    let prev = CANCEL_TOKEN.with(|c| c.borrow_mut().take());
+    CANCEL_TOKEN.with(|c| *c.borrow_mut() = Some(token));
+    let _guard = Restore(prev);
+    f()
+}
+
+/// 当前任务是否已被要求中止（编码 / 量化 / 搜索的各个阶段检查它）
+#[inline]
+pub(crate) fn cancelled() -> bool {
+    CANCEL_TOKEN.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|t| t.load(Ordering::Relaxed))
+    })
+}
+
+/// 暂停 / 停止后让 Windows 立刻回收进程工作集（把已释放的缓冲区还给系统，
+/// 而不是留在进程私有堆里看起来仍占着几百 MB）。其它平台无操作。
+pub fn trim_working_set() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let h = windows_sys::Win32::System::Threading::GetCurrentProcess();
+        windows_sys::Win32::System::ProcessStatus::EmptyWorkingSet(h);
+    }
+}
+
 // ---------------------------------------------------------------- 格式
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,6 +78,7 @@ pub enum Format {
     Jpeg,
     Png,
     Webp,
+    Avif,
 }
 
 impl Format {
@@ -40,6 +87,7 @@ impl Format {
             Self::Jpeg => "jpg",
             Self::Png => "png",
             Self::Webp => "webp",
+            Self::Avif => "avif",
         }
     }
 
@@ -48,21 +96,37 @@ impl Format {
             Self::Jpeg => Container::Jpeg,
             Self::Png => Container::Png,
             Self::Webp => Container::Webp,
+            Self::Avif => Container::Avif,
         }
     }
 }
 
-fn source_format(src: &Path) -> Option<Format> {
-    let ext = src
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "jpg" | "jpeg" | "jpe" | "jfif" => Some(Format::Jpeg),
-        "png" => Some(Format::Png),
-        "webp" => Some(Format::Webp),
-        _ => None,
+/// 按文件头魔数识别真实格式，**不信扩展名**：壁纸站常见「.png」其实是 JPEG
+/// （或反过来）。按扩展名匹配压缩算法会走错路：假 PNG 被当成真 PNG 去做无损重压 /
+/// 调色板量化，一张几 MB 的照片要耗几秒到十几秒，最后还因为「没压小」丢掉结果。
+pub(crate) fn sniff_format_bytes(b: &[u8]) -> Option<Format> {
+    if b.len() >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF {
+        Some(Format::Jpeg)
+    } else if b.len() >= 8 && b[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+        Some(Format::Png)
+    } else if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        Some(Format::Webp)
+    } else if b.len() >= 12
+        && &b[4..8] == b"ftyp"
+        && (&b[8..12] == b"avif" || &b[8..12] == b"avis" || &b[8..12] == b"mif1")
+    {
+        Some(Format::Avif)
+    } else {
+        None
     }
+}
+
+fn source_format(src: &Path) -> Option<Format> {
+    use std::io::Read;
+    let mut f = fs::File::open(src).ok()?;
+    let mut buf = [0u8; 16];
+    let n = f.read(&mut buf).ok()?;
+    sniff_format_bytes(&buf[..n])
 }
 
 /// 决定实际输出格式。`保持原格式` 遇到 BMP/GIF/TIFF/ICO 时统一落为 PNG（单帧）。
@@ -71,9 +135,7 @@ fn resolve_format(src: &Path, want: OutFormat) -> Result<(Format, Option<String>
         OutFormat::Jpeg => (Format::Jpeg, None),
         OutFormat::Png => (Format::Png, None),
         OutFormat::Webp => (Format::Webp, None),
-        OutFormat::Avif => {
-            return Err(String::from(t("AVIF 编码尚未接入，请换 JPEG / PNG / WebP")))
-        }
+        OutFormat::Avif => (Format::Avif, None),
         OutFormat::Keep => match source_format(src) {
             Some(f) => (f, None),
             None => (
@@ -279,6 +341,9 @@ fn encode_full(
         let e = png::encode(img, quality)?;
         return Ok((e.bytes, e.colors));
     }
+    if fmt == Format::Avif {
+        return Ok((crate::avif::encode(img, quality)?, None));
+    }
     Ok((encode_chroma(img, fmt, quality, quality >= 88)?, None))
 }
 
@@ -291,9 +356,10 @@ fn encode_chroma(
 ) -> Result<Vec<u8>, String> {
     match fmt {
         Format::Jpeg => encode_jpeg(img, quality, use_444),
-        // PNG 不走色度采样，入口在 `encode_full` 里就分流了
+        // PNG / AVIF 不走色度采样，入口在 `encode_full` 里就分流了
         Format::Png => png::encode(img, quality).map(|e| e.bytes),
         Format::Webp => encode_webp(img, quality),
+        Format::Avif => crate::avif::encode(img, quality),
     }
 }
 
@@ -402,6 +468,7 @@ fn quality_profile(s: &Settings, fmt: Format) -> u8 {
             Format::Jpeg => 90,
             Format::Webp => 92,
             Format::Png => 100,
+            Format::Avif => 82,
         },
         CompressMode::Smaller => s.quality.clamp(1, 100),
         // 目标体积模式会被二分搜索覆盖
@@ -475,6 +542,9 @@ where
 
     let mut n = start.clamp(lo, hi);
     for _ in 0..max_probes {
+        if cancelled() {
+            return Err(String::from(CANCELLED));
+        }
         let probe = enc(n)?;
         let size = probe.bytes.len() as u64;
         if size <= target {
@@ -535,6 +605,9 @@ where
 
     // 一直没命中说明连最低参数都超标；补一次，好让缩尺寸 / 体积回退拿到真实的起点
     if hit.is_none() && !tried.contains(&lo) {
+        if cancelled() {
+            return Err(String::from(CANCELLED));
+        }
         let probe = enc(lo)?;
         if probe.bytes.len() as u64 <= target {
             hit = Some(probe);
@@ -579,6 +652,9 @@ fn fit_target_lossy(img: DynamicImage, fmt: Format, target: u64) -> Result<Encod
     let mut last: Option<Probe> = None;
 
     for _ in 0..4 {
+        if cancelled() {
+            return Err(String::from(CANCELLED));
+        }
         let (w, h) = cur.dimensions();
 
         // 色度采样按「每像素预算」一次性定死：目标体积模式里质量会跨过 88，
@@ -586,8 +662,10 @@ fn fit_target_lossy(img: DynamicImage, fmt: Format, target: u64) -> Result<Encod
         // 搜索撞上这个断点就只能在断点下面停住，白扔一半预算。
         let bpp = target as f64 * 8.0 / (w as f64 * h as f64).max(1.0);
         let use_444 = bpp >= 0.9;
-        // WebP 细调（method=5 + sharp_yuv）后体积曲线更陡一点，给 6 个探点更稳
-        let fit = search_best((1, 100), 85, 6, target, |q| {
+        // WebP 细调（method=5 + sharp_yuv）后体积曲线更陡一点，给 6 个探点更稳；
+        // AVIF 单次编码以秒计，减到 4 个探点
+        let probes = if fmt == Format::Avif { 4 } else { 6 };
+        let fit = search_best((1, 100), 85, probes, target, |q| {
             let bytes = encode_chroma(&cur, fmt, q as u8, use_444)?;
             Ok(Probe {
                 bytes,
@@ -638,6 +716,9 @@ fn fit_target_png(img: DynamicImage, target: u64) -> Result<Encoded, String> {
     let mut last: Option<Probe> = None;
 
     for _ in 0..4 {
+        if cancelled() {
+            return Err(String::from(CANCELLED));
+        }
         let (w, h) = cur.dimensions();
 
         // 无损装得下就用无损：画质一个字节都不丢，也省掉量化那几秒
@@ -1054,6 +1135,9 @@ fn encode_under_budget(
     let start_q = start_q.clamp(1, 100);
     let floor_q = floor_q.min(start_q);
     let enc_at = |q: u16| -> Result<Probe, String> {
+        if cancelled() {
+            return Err(String::from(CANCELLED));
+        }
         let q = q.clamp(1, 100) as u8;
         let (bytes, colors) = encode_full(img, fmt, q)?;
         Ok(Probe {
@@ -1159,6 +1243,9 @@ fn shrink_to_budget(
     let start_q = start_q.clamp(1, 100);
     let floor_q = floor_q.min(start_q);
     let enc_at = |q: u16| -> Result<Probe, String> {
+        if cancelled() {
+            return Err(String::from(CANCELLED));
+        }
         let q = q.clamp(1, 100) as u8;
         let (bytes, colors) = encode_full(img, fmt, q)?;
         Ok(Probe {
@@ -1247,7 +1334,12 @@ pub fn run(src: &Path, s: &Settings) -> Result<Outcome, String> {
 /// 带批次序号：`naming = 文件夹名+序号` 时用它编号，其余情况忽略
 pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
     let t0 = Instant::now();
+    if cancelled() {
+        return Err(String::from(CANCELLED));
+    }
 
+    // 真实格式按魔数识别一次：假 .png（实为 JPEG）等错扩展名不能被当成 PNG 去压
+    let src_fmt = source_format(src);
     // 只加水印：格式跟原图走，压缩参数全部忽略
     let wm_only = s.wm_only;
     let want_fmt = if wm_only { crate::model::OutFormat::Keep } else { s.format };
@@ -1272,7 +1364,79 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         });
     }
 
+    // ---- JPEG 系数级无损重压（不降画质，只重编霍夫曼表 / 扫描）----
+    // 适用：开关打开、源与输出都是真 JPEG（魔数）、未缩放、未加水印、非目标体积模式。
+    // 不做整图解码/重编码，比常规有损路径快，且像素逐字节不变。
+    if s.jpeg_lossless && !wm_only && fmt == Format::Jpeg && src_fmt == Some(Format::Jpeg) {
+        let disp_dims = crate::thumbs::orient_dims(src, src_dims.0, src_dims.1);
+        let would_resize = !s.wm_on
+            && target_dims(s, disp_dims.0, disp_dims.1)
+                .is_some_and(|d| d.changed_from(disp_dims.0, disp_dims.1));
+        if !s.wm_on
+            && !would_resize
+            && !matches!(s.mode, CompressMode::TargetSize)
+        {
+            let original =
+                fs::read(src).map_err(|e| tf("读取原文件失败：{}", &[&e]))?;
+            if cancelled() {
+                return Err(String::from(CANCELLED));
+            }
+            let optimized = crate::jpegopt::optimize(&original, s.keep_exif);
+            let improved = optimized
+                .as_ref()
+                .ok()
+                .filter(|b| b.len() < original.len())
+                .cloned();
+            if cancelled() {
+                return Err(String::from(CANCELLED));
+            }
+            return match improved {
+                Some(bytes) => {
+                    let saved = original.len().saturating_sub(bytes.len());
+                    let pct = saved as f64 * 100.0 / original.len().max(1) as f64;
+                    let pct_s = format!("{pct:.1}");
+                    let msg = tf(
+                        "JPEG 无损重压：不改画质，体积再小 {} 字节（{}%）",
+                        &[&saved, &pct_s],
+                    );
+                    write_atomic(&path, &bytes)?;
+                    Ok(Outcome {
+                        out_path: path,
+                        out_size: bytes.len() as u64,
+                        out_dims: disp_dims,
+                        quality: 100,
+                        colors: None,
+                        ms: t0.elapsed().as_millis(),
+                        note: Some(msg),
+                        skipped: false,
+                        kept: false,
+                    })
+                }
+                None => {
+                    // 已是最优 / 格式不支持无损重压：原样保留，绝不偷偷转成有损
+                    if path != src {
+                        write_atomic(&path, &original)?;
+                    }
+                    Ok(Outcome {
+                        out_path: path,
+                        out_size: original.len() as u64,
+                        out_dims: disp_dims,
+                        quality: 100,
+                        colors: None,
+                        ms: t0.elapsed().as_millis(),
+                        note: Some(String::from(t("JPEG 已是最优结果，无损重压未改动文件"))),
+                        skipped: false,
+                        kept: true,
+                    })
+                }
+            };
+        }
+    }
+
     let img = decode(src)?;
+    if cancelled() {
+        return Err(String::from(CANCELLED));
+    }
     // EXIF 在解码之后立刻抽：像素这时已经按方向摆正过了，搬的时候要把方向标记归零
     let mut exif = if s.keep_exif { Exif::load(src) } else { None };
     // ICC 始终透传（不受 keep_exif 影响）：它决定颜色怎么解释，剥掉会让广色域照片发灰
@@ -1292,6 +1456,9 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         }
     };
 
+    if cancelled() {
+        return Err(String::from(CANCELLED));
+    }
     // 水印：画在缩放之后、编码之前（EXIF 方向已经摆正）
     let img = if s.wm_on || s.wm_only {
         crate::watermark::apply(img, s, &src.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default())
@@ -1306,6 +1473,13 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         + icc.as_ref().map(|i| i.overhead()).unwrap_or(0);
     let wm_budget = orig_bytes.saturating_sub(exif_reserve).max(1024);
 
+    // AVIF 的 EXIF 只能编码时写入（ravif）：用线程局部守卫，函数任何出口都会恢复
+    let avif_exif: Option<&[u8]> = if fmt == Format::Avif && s.keep_exif {
+        exif.as_ref().map(|e| e.raw())
+    } else {
+        None
+    };
+    let _avif_exif_guard = crate::avif::set_exif(avif_exif);
     let enc = if wm_only {
         // 只加水印：不缩放、不改格式、不参与「不超过原图」的体积守卫——只加水印
         // 必然要让体积变大，硬压回原图大小等于偷偷降质量。JPEG/WebP 按 92 重编
@@ -1324,7 +1498,7 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         CompressMode::TargetSize => {
             // 原图本身就没超预算：直接沿用原文件，一个像素都不动
             let asked = (s.target_kb as u64) * 1024;
-            if source_format(src) == Some(fmt) && !resized && !s.wm_on && src_size(src) <= asked {
+            if src_fmt == Some(fmt) && !resized && !s.wm_on && src_size(src) <= asked {
                 let original = fs::read(src).map_err(|e| tf("读取原文件失败：{}", &[&e]))?;
                 write_atomic(&path, &original)?;
                 return Ok(Outcome {
@@ -1346,7 +1520,7 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         }
         _ => {
             let q = quality_profile(s, fmt);
-            let same = source_format(src) == Some(fmt);
+            let same = src_fmt == Some(fmt);
             let lossy = fmt != Format::Png;
             if s.wm_on {
                 // 压缩 + 水印（同格式 / 跨格式 / 缩放都算）：先按用户质量编，
@@ -1394,6 +1568,9 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         }
     };
 
+    if cancelled() {
+        return Err(String::from(CANCELLED));
+    }
     // 挂元数据：先 ICC（WebP 要求 ICCP 排在 EXIF 前），再 EXIF（按输出尺寸改写宽高）
     let mut enc = enc;
     if let Some(ic) = icc.as_ref() {
@@ -1410,7 +1587,7 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         note = Some(String::from(t("原图小于目标尺寸，已保持原样（未放大）")));
     }
 
-    let same_format = source_format(src) == Some(fmt);
+    let same_format = src_fmt == Some(fmt);
     // 跨格式转 PNG 没有质量轴可退（无损语义），体积比原图大时至少如实说明
     if note.is_none()
         && !same_format
@@ -1451,6 +1628,9 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         }
     }
 
+    if cancelled() {
+        return Err(String::from(CANCELLED));
+    }
     write_atomic(&path, &enc.bytes)?;
 
     Ok(Outcome {
@@ -1480,81 +1660,206 @@ pub enum Msg {
     Started(usize),
     Done(usize, Outcome),
     Failed(usize, String),
+    /// 被暂停 / 停止打断，任务已放回待办队首（界面应把这一项改回「待处理」）
+    Interrupted(usize),
 }
 
+struct PoolState {
+    queue: VecDeque<Job>,
+    /// 当前这一轮运行使用的参数：暂停期间改参数后 `reconfigure` 会改写它，
+    /// 还在排队的和被打断放回的任务都会按最新的这份跑
+    settings: Settings,
+    paused: bool,
+    stop: bool,
+    /// 并发数（活跃 worker 的目标数量）
+    target_workers: usize,
+    /// 当前活跃的 worker id；缩并发时把多余的移进 `retiring`
+    active: Vec<u64>,
+    retiring: Vec<u64>,
+    next_id: u64,
+}
+
+struct Shared {
+    st: Mutex<PoolState>,
+    cv: Condvar,
+    /// 暂停 / 停止 / 重配时的打断标记：正在跑的任务各个阶段检查它并尽快退出
+    abort: Arc<AtomicBool>,
+    waker: cpui::Waker,
+}
+
+/// 并行编码池。
+///
+/// 相比最初版本多了三件事：
+/// 1. **任务可打断**：暂停 / 停止立刻置 `abort`，正在解码 / 试编的任务在阶段/探点之间退出，
+///    把任务放回队首（暂停）或直接丢弃（停止），不再让用户等当前那张跑完；
+/// 2. **暂停期间可改参数**：`reconfigure` 原地改写排队任务的参数并调整 worker 数
+///    （并发数调大补线程、调小让多余线程退出），恢复后按新参数继续；
+/// 3. **空闲零 CPU**：worker 等条件变量而不是 25ms 轮询，暂停 / 跑完不占 CPU。
 pub struct Pool {
     rx: Receiver<Msg>,
-    cancel: Arc<AtomicBool>,
-    pause: Arc<AtomicBool>,
+    tx: Sender<Msg>,
+    shared: Arc<Shared>,
     pub total: usize,
     pub processed: usize,
+}
+
+fn spawn_worker(shared: Arc<Shared>, tx: Sender<Msg>, id: u64) {
+    let _ = std::thread::Builder::new()
+        .name(String::from("sprypic-encode"))
+        .spawn(move || loop {
+            let (mut job, avif_threads) = {
+                let mut st = match shared.st.lock() {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+                loop {
+                    if st.stop || st.retiring.contains(&id) {
+                        st.retiring.retain(|x| *x != id);
+                        return;
+                    }
+                    if !st.paused && !shared.abort.load(Ordering::Acquire) {
+                        if let Some(mut j) = st.queue.pop_front() {
+                            j.settings = st.settings.clone();
+                            // AVIF 编码线程预算 = 硬件线程 ÷ 当前 worker 数（最少 1）：
+                            // 并发 4 时每个 worker 单线程，只勾 1 张时单个任务吃满 4 线程
+                            let hw = std::thread::available_parallelism()
+                                .map(|n| n.get())
+                                .unwrap_or(4);
+                            let threads = (hw / st.target_workers.max(1)).clamp(1, 4);
+                            break (j, threads);
+                        }
+                    }
+                    st = match shared.cv.wait(st) {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                }
+            };
+            let idx = job.idx;
+            let _ = tx.send(Msg::Started(idx));
+            shared.waker.wake();
+
+            let token = Arc::clone(&shared.abort);
+            let _avif_threads_guard = crate::avif::set_threads(avif_threads);
+            let result = with_cancel(token, || run_at(&job.src, &job.settings, job.seq));
+            if matches!(&result, Err(e) if e == CANCELLED) {
+                // 被打断：暂停时放回队首等恢复后按（可能已更新的）新参数重跑；停止则丢弃
+                if let Ok(mut st) = shared.st.lock() {
+                    if !st.stop {
+                        job.settings = st.settings.clone();
+                        st.queue.push_front(job);
+                    }
+                }
+                let _ = tx.send(Msg::Interrupted(idx));
+                shared.waker.wake();
+                trim_working_set();
+                continue;
+            }
+            let msg = match result {
+                Ok(o) => Msg::Done(idx, o),
+                Err(e) => Msg::Failed(idx, e),
+            };
+            let _ = tx.send(msg);
+            shared.waker.wake();
+        });
 }
 
 impl Pool {
     pub fn spawn(jobs: Vec<Job>, concurrency: usize, waker: cpui::Waker) -> Self {
         let total = jobs.len();
+        let settings = jobs
+            .first()
+            .map(|j| j.settings.clone())
+            .unwrap_or_default();
         let (tx, rx) = mpsc::channel::<Msg>();
-        let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let pause = Arc::new(AtomicBool::new(false));
-        let workers = concurrency.clamp(1, 16).min(total.max(1));
-
-        for _ in 0..workers {
-            let queue = Arc::clone(&queue);
-            let tx: Sender<Msg> = tx.clone();
-            let cancel = Arc::clone(&cancel);
-            let pause = Arc::clone(&pause);
-            let waker = waker.clone();
-
-            std::thread::Builder::new()
-                .name(String::from("sprypic-encode"))
-                .spawn(move || loop {
-                    // 暂停：在取下一个任务前原地等（已经开工的那张会做完）
-                    while pause.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
-                        std::thread::sleep(std::time::Duration::from_millis(25));
-                    }
-                    if cancel.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let next = {
-                        let mut q = match queue.lock() {
-                            Ok(q) => q,
-                            Err(_) => break,
-                        };
-                        q.pop_front()
-                    };
-                    let Some(job) = next else { break };
-
-                    let _ = tx.send(Msg::Started(job.idx));
-                    waker.wake();
-
-                    let result = run_at(&job.src, &job.settings, job.seq);
-                    let msg = match result {
-                        Ok(o) => Msg::Done(job.idx, o),
-                        Err(e) => Msg::Failed(job.idx, e),
-                    };
-                    let _ = tx.send(msg);
-                    waker.wake();
-                })
-                .ok();
+        let want = concurrency.clamp(1, 16).min(total.max(1));
+        let shared = Arc::new(Shared {
+            st: Mutex::new(PoolState {
+                queue: VecDeque::from(jobs),
+                settings,
+                paused: false,
+                stop: false,
+                target_workers: want,
+                active: (0..want as u64).collect(),
+                retiring: Vec::new(),
+                next_id: want as u64,
+            }),
+            cv: Condvar::new(),
+            abort: Arc::new(AtomicBool::new(false)),
+            waker,
+        });
+        for id in 0..want as u64 {
+            spawn_worker(Arc::clone(&shared), tx.clone(), id);
         }
-
         Self {
             rx,
-            cancel,
-            pause,
+            tx,
+            shared,
             total,
             processed: 0,
         }
     }
 
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        if let Ok(mut st) = self.shared.st.lock() {
+            st.stop = true;
+            st.paused = false;
+            self.shared.abort.store(true, Ordering::Release);
+        }
+        self.shared.cv.notify_all();
     }
 
-    /// 暂停 / 继续（已经开始的单张会做完，之后停在队列前）
+    /// 暂停 / 继续：暂停立即打断在途任务（放回队首），worker 进入条件变量等待、不占 CPU
     pub fn pause(&self, on: bool) {
-        self.pause.store(on, Ordering::Relaxed);
+        if let Ok(mut st) = self.shared.st.lock() {
+            if !st.stop {
+                st.paused = on;
+                self.shared.abort.store(on, Ordering::Release);
+            }
+        }
+        self.shared.cv.notify_all();
+        if on {
+            trim_working_set();
+        }
+    }
+
+    /// 暂停期间修改参数 / 并发数：改写所有待办任务的参数，并按新并发数增减 worker。
+    /// 恢复（`pause(false)`）后按新参数继续跑剩下的，已完成的不受影响。
+    pub fn reconfigure(&self, settings: Settings, concurrency: usize) {
+        let mut spawn_ids: Vec<u64> = Vec::new();
+        {
+            let Ok(mut st) = self.shared.st.lock() else {
+                return;
+            };
+            if st.stop {
+                return;
+            }
+            st.settings = settings.clone();
+            for j in st.queue.iter_mut() {
+                j.settings = settings.clone();
+            }
+            let want = concurrency.clamp(1, 16).min(self.total.max(1));
+            st.target_workers = want;
+            let cur = st.active.len();
+            if want > cur {
+                for _ in cur..want {
+                    let id = st.next_id;
+                    st.next_id += 1;
+                    st.active.push(id);
+                    spawn_ids.push(id);
+                }
+            } else if want < cur {
+                for _ in want..cur {
+                    if let Some(id) = st.active.pop() {
+                        st.retiring.push(id);
+                    }
+                }
+            }
+        }
+        for id in spawn_ids {
+            spawn_worker(Arc::clone(&self.shared), self.tx.clone(), id);
+        }
+        self.shared.cv.notify_all();
     }
 
     pub fn drain(&mut self) -> Vec<Msg> {
@@ -1563,6 +1868,12 @@ impl Pool {
             out.push(m);
         }
         out
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -2533,5 +2844,136 @@ mod tests {
             "提示语应说明改用了 4:2:0：{:?}",
             out.note
         );
+    }
+
+    /// 假扩展名回归：文件名是 .png、内容其实是 JPEG，「保持原格式」必须按真 JPEG 压，
+    /// 不能把照片当 PNG 去无损重压/调色板量化（之前耗时数秒到十几秒还白干）
+    #[test]
+    fn fake_png_is_compressed_as_jpeg_by_magic() {
+        let dir = scratch_dir();
+        let src = dir.join("fake_wallpaper.png");
+        let img = image::RgbImage::from_fn(640, 480, |x, y| {
+            image::Rgb([(x * 255 / 640) as u8, (y * 255 / 480) as u8, 120])
+        });
+        let mut jpeg = Vec::new();
+        let enc = jpeg_encoder::Encoder::new(&mut jpeg, 85);
+        enc.encode(img.as_raw(), 640, 480, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        fs::write(&src, &jpeg).unwrap();
+
+        assert_eq!(
+            resolve_format(&src, OutFormat::Keep).unwrap().0,
+            Format::Jpeg,
+            "魔数识别应认为这是 JPEG"
+        );
+        let mut s = Settings::default();
+        s.format = OutFormat::Keep;
+        s.mode = CompressMode::Smaller;
+        s.quality = 70;
+        s.out_dir = dir.display().to_string();
+        s.conflict = Conflict::Suffix;
+        let out = run(&src, &s).expect("假 PNG 应按 JPEG 成功压缩");
+        assert_eq!(
+            out.out_path.extension().unwrap().to_string_lossy(),
+            "jpg",
+            "输出扩展名应跟随真实格式"
+        );
+        let bytes = fs::read(&out.out_path).unwrap();
+        assert_eq!(&bytes[..3], &[0xFF, 0xD8, 0xFF], "输出应是 JPEG 字节");
+    }
+
+    /// JPEG 无损重压开关：不降画质（像素逐字节一致），输出比原图小或标 kept
+    #[test]
+    fn jpeg_lossless_switch_keeps_pixels_identical() {
+        let dir = scratch_dir();
+        let src = dir.join("lossless_src.jpg");
+        make_sample(&src, 640, 480);
+        let original = fs::read(&src).unwrap();
+        let orig_img = image::load_from_memory(&original).unwrap().to_rgb8();
+
+        let mut s = Settings::default();
+        s.format = OutFormat::Keep;
+        s.mode = CompressMode::KeepDetail;
+        s.jpeg_lossless = true;
+        s.keep_exif = false;
+        s.out_dir = dir.display().to_string();
+        s.conflict = Conflict::Suffix;
+        let out = run(&src, &s).expect("JPEG 无损重压应成功");
+        assert_eq!(out.quality, 100);
+        let bytes = fs::read(&out.out_path).unwrap();
+        assert!(
+            bytes.len() <= original.len(),
+            "无损重压不应变大：{} -> {}",
+            original.len(),
+            bytes.len()
+        );
+        let out_img = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!(orig_img.as_raw(), out_img.as_raw(), "像素必须逐字节一致");
+        assert!(
+            out.note.as_deref().is_some_and(|n| n.contains("无损")),
+            "提示语：{:?}",
+            out.note
+        );
+    }
+
+    /// 暂停期间改参数 + 改并发数：在途任务被打断回队，恢复后全部按新参数跑
+    #[test]
+    fn pool_pause_reconfigure_applies_new_settings_and_concurrency() {
+        let dir = scratch_dir();
+        let mut jobs = Vec::new();
+        for i in 0..3usize {
+            let src = dir.join(format!("pause_reconf_{i}.jpg"));
+            make_sample(&src, 1600, 1200);
+            let mut s = Settings::default();
+            s.format = OutFormat::Keep;
+            s.mode = CompressMode::Smaller;
+            s.quality = 30;
+            s.out_dir = dir.display().to_string();
+            s.conflict = Conflict::Suffix;
+            s.suffix = format!("_p{i}");
+            jobs.push(Job {
+                idx: i,
+                seq: i + 1,
+                src,
+                settings: s,
+            });
+        }
+        // 立即暂停：worker 刚起就被打断，任务放回队首
+        let mut pool = Pool::spawn(jobs, 1, cpui::Waker::new(|| {}));
+        pool.pause(true);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        for m in pool.drain() {
+            assert!(
+                !matches!(m, Msg::Done(..)),
+                "暂停得足够早，不应有任务已完成"
+            );
+        }
+        // 暂停中改质量与并发数：应有新参数生效、且 worker 数从 1 变 3
+        let mut s = Settings::default();
+        s.format = OutFormat::Keep;
+        s.mode = CompressMode::Smaller;
+        s.quality = 92;
+        s.concurrency = 3;
+        s.out_dir = dir.display().to_string();
+        s.conflict = Conflict::Suffix;
+        pool.reconfigure(s, 3);
+        pool.pause(false);
+        let mut done = Vec::new();
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        while done.len() < 3 && Instant::now() < deadline {
+            for m in pool.drain() {
+                match m {
+                    Msg::Done(i, o) => done.push((i, o)),
+                    Msg::Failed(i, e) => panic!("job {i} failed: {e}"),
+                    _ => {}
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(done.len(), 3, "恢复后三张都应完成");
+        for (i, o) in done {
+            assert_eq!(o.quality, 92, "job {i} 应按新质量 92 编码，实际 {}", o.quality);
+            assert!(o.out_size > 0);
+        }
     }
 }

@@ -19,10 +19,10 @@ Windows 上的批量图片压缩与加水印工具。**Rust + CPUI 原生控件�
 
 | 项目 | 表现 |
 |---|---|
-| 体积 | 安装包约 **5.2 MB**；绿色版单文件约 **10.6 MB**，无需安装任何运行时 |
+| 体积 | 安装包约 **6.6 MB**；绿色版单文件约 **16.8 MB**，无需安装任何运行时 |
 | 依赖 | 无 Electron / WebView2 / .NET，只有 Rust 编译出的一个 exe |
 | 渲染 | CPUI 0.4.3 纯 CPU 软件渲染（Windows GDI 呈现），不依赖 GPU / 显卡驱动；队列虚拟滚动，缩略图与预览后台解码 |
-| 编码 | 全部真实编码器：JPEG 用 mozjpeg-rs（progressive + trellis 量化 + 两遍优化霍夫曼）、WebP 用 libwebp（method=5 + sharp YUV）、PNG 无损用 oxipng preset 3 + 透明像素清理、有损 PNG 走自研调色板量化（quantette） |
+| 编码 | 全部真实编码器：JPEG 用 mozjpeg-rs（progressive + trellis 量化 + 两遍优化霍夫曼）、另带 JPEG 系数级无损重压（mozjpeg 转码，像素不变）、WebP 用 libwebp（method=5 + sharp YUV）、PNG 无损用 oxipng preset 3 + 透明像素清理、有损 PNG 走自研调色板量化（quantette）、AVIF 用 ravif（rav1e 纯 Rust，速度档 10） |
 | 批量 | 后台线程池并行压缩（默认 4 线程，可调 1~16），每张独立进度与节省率 |
 | 文字 | 界面与文字水印均用系统字体（可选字体、可搜）；简 / 繁 / 英三语；深浅色跟随系统，强调色可换 |
 
@@ -67,7 +67,7 @@ Windows 上的批量图片压缩与加水印工具。**Rust + CPUI 原生控件�
 ## 功能一览
 
 - **两档压缩**：按质量（0–100，100 = 无损）或按目标体积（KB）；质量档带 45 / 68 / 78 / 90 / 100 快捷档位
-- **输出格式**：保持原格式 / JPEG / PNG / WebP，选完有适用场景说明
+- **输出格式**：保持原格式 / JPEG / PNG / WebP / AVIF，选完有适用场景说明
 - **前后对比**：拖动圆形手柄看原图与结果，带真实体积、节省率、耗时；支持滚轮缩放与放大后平移
 - **尺寸调整**：按百分比 / 最长边 / 指定宽高 / 自定义宽高，可锁宽高比例、不放大
 - **水印**：文字 / 图片水印，九宫格定位、透明度、旋转、平铺与间距、边距、颜色；文字支持 `{name}` `{date}` 占位符与系统字体选择；
@@ -85,8 +85,27 @@ Windows 上的批量图片压缩与加水印工具。**Rust + CPUI 原生控件�
 - 安装包：`dist/installer/SpryPic-Setup-2.0.0.exe`（Inno Setup，沿用 1.x 的 AppId，老用户覆盖升级即可，配置保留）
 - 绿色版：直接运行 `SpryPic.exe`，设置优先读写 exe 同目录 `settings.ini`，其次 `%APPDATA%\SpryPic\settings.ini`
 
+## 编码与性能强化（2.0.0）
+
+- **错扩展名不再用错算法**：编码路径按文件头魔数识别真实格式（与预览/缩略图一致）。4K 的「.png 实为 JPEG」
+  壁纸在「保持清晰」下从 **20.1s（当 PNG 做无损重压）→ 1.0s**，输出正确改回 `.jpg`。
+- **缩略图加载提速**：JPEG 用 zune-jpeg DCT 降采样、PNG 逐行流式采样、BMP 只读需要的 128 行、WebP 用 libwebp 缩放解码；
+  队列面板只预取可见行 + 下方 4 行，入队首屏只算前 12 张且不重复下单。实测 4K JPEG 79→25ms、23.7MB BMP 110→1ms、
+  8.2MB PNG 117→93ms、4K WebP 239→65ms；缩略图解码失败会显示占位图标不再每帧重试。
+- **暂停 / 停止即时回收 + 暂停改参数**：任务池改为可打断（阶段 / 搜索探点 / 量化循环都会检查取消标记），暂停或停止后
+  在途任务立刻中断并放回队首，worker 用条件变量等待（0 CPU），并 `EmptyWorkingSet` 归还工作集；实测 26 张大图处理中
+  WS 968MB → 暂停后 5MB、CPU 1 秒增量 0.00s；停止后 456MB → 9MB。暂停期间改参数 / 并发数会原地改写剩余任务并增减线程，
+  恢复后剩余项按新参数跑（预置实测：前 4 张保持原尺寸，改「微信推送」后其余 22 张按 JPEG ≤1080 完成）。
+- **JPEG 系数级无损重压**（其他 → JPEG 无损重压，或 CLI `--jpeg-lossless`）：mozjpeg 转码路径，只重编霍夫曼表与扫描脚本，
+  baseline / progressive 两种都编取更小；真实 JPEG 实测省 3.6%~9.8%，像素逐字节一致（PIL 对比 True），0.5~2.7s 一张。
+- **AVIF 输出**：`ravif` 纯 Rust 编码（8-bit、alpha、EXIF），`avif-decode` 解码右侧预览；速度档 10、按 worker 数分配线程
+  （只选 1 张时吃满 4 线程）。4K 壁纸 1.2MB→213KB（3.6s，PSNR 42.8dB）、2.8MP 771KB→384KB（1.9s）、1080p PNG 1.6MB→164KB（1.3s）；
+  目标体积 4K→200KB 搜索 4 探点得 186KB（15.2s）。ICC 透传暂未写入 AVIF。
+- 测试 **101 passed**（新增假 PNG 按真格式压缩、JPEG 无损像素一致/元数据开关、AVIF 往返/魔数、缩略图四格式快速路径、暂停重配池等）。
+
 ## 构建
 
+需要 Rust stable + MSVC C 工具链（`mozjpeg-sys` 编译 C 源码，AVIF 解码 `rav1d` 的汇编需要 PATH 里有 **NASM**）。
 ```bash
 # 绿色版（产物 target/release/SpryPic.exe）
 cargo build --release
@@ -103,7 +122,9 @@ CI（`.github/workflows/build.yml`）在 `main` 推送 / PR 时编译、跑测�
 
 - 1.x（egui + OpenGL）保留在标签 `v1.3.0` 与历史提交中；2.0.0 起主干是 CPUI 版。
 - exe 名（`SpryPic.exe`）、安装目录 / AppId、配置与会话文件位置均与 1.x 保持一致，升级不丢设置。
-- 2.0.0 尚未接入的能力：AVIF 编码、JPEG 系数级无损重压、PNG 档位化、窗口云母 / 亚克力（详见 `docs/ROADMAP_1.x.md` 与 `docs/CAESIUM_RESEARCH.md`）。
+- 2.0.0 已包含：AVIF 输出（ravif 编码、avif-decode 预览）、JPEG 系数级无损重压（「其他 → JPEG 无损重压」开关，mozjpeg 转码路径）、
+  缩略图降采样解码、暂停中改参数 / 并发数即时生效并回收内存。
+- 仍待做：PNG 压缩档位化、窗口云母 / 亚克力（详见 `docs/ROADMAP_1.x.md` 与 `docs/CAESIUM_RESEARCH.md`）。
 
 ## 隐私
 

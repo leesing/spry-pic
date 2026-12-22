@@ -432,3 +432,30 @@ CPUI 源码位置：`C:/Users/Administrator/.cargo/registry/src/index.crates.io-
    （210.1 KB）只输出 26 KB / q42（q81=197 KB、q82=200.3 KB 仅超 204,800 约 307 B）；WebP 源同理。
    `search_best` 起手 85 略超后落到 q42，随后对数插值连续在 84/83/82 撞墙，5 次探点耗尽停在 q42。
    详见 `docs/CAESIUM_RESEARCH.md` 第 6 节；基准脚本 `spike/tools/bench_compress.py`。
+
+---
+
+## 九、2026-12-22 本地改进与真机回归（已并入 2.0.0 发布）
+
+1. **错扩展名编码修正**：`encode::source_format` 改读文件头魔数（`sniff_format_bytes`，JPEG/PNG/WebP/AVIF），
+   `run_at` 复用一次 `src_fmt`；假 `.png`（实为 JPEG）在 Keep 下正确按 JPEG 压并输出 `.jpg`（旧版 4K 假 PNG「保持清晰」耗时 20.1s、新版 1.0s）。
+2. **缩略图降采样**：`thumbs.rs` 重写按魔数分流：JPEG 用 zune-jpeg DCT 降采样（短边 ≥72 的最小档位）、PNG 用 png 0.18 流式逐行采样
+   （小图重复源行一次填满）、BMP 直接 seek 需要的 128 行（24/32 位无压缩）、WebP 用 `WebPDecoderConfig.options.use_scaling`、
+   AVIF 兜底 avif-decode；其余走通用解码。`add_files` 首屏只推前 12 张并标 `thumb_req` 去重；队列面板预取改为
+   「可见行 + 4 行」。实测：4K JPEG 79→25ms、4K WebP 239→65ms、23.7MB BMP 110→1ms、8.2MB PNG 117→93ms。
+3. **暂停/停止回收 + 暂停改参数**：`encode::Pool` 重写为可打断（线程局部 `CANCEL_TOKEN` + `cancelled()`，在解码后/各搜索探点/
+   PNG 量化循环/写盘前检查；`CANCELLED` 专用错误标记）；暂停/停止置 `abort`，在途任务放回队首（停止丢弃），worker 用
+   Condvar 等待（0 CPU），`EmptyWorkingSet` 回收工作集；`Pool::reconfigure` 改写队列参数并按目标并发补/退 worker（retiring 列表）。
+   `main.rs`：`Msg::Interrupted`、`item.run_rev`、`pause_run/resume_run/stop` 清 `PreviewPane` LRU 缓存与工作集、
+   `settings_panel` 在 Paused 时检测 `settings_rev`/并发变化立即 reconfigure。实测：26 张 4K 批处理中暂停，WS 968MB→5MB、
+   1s CPU 增量 0.00s、输出 4→4 不再增长；恢复后按新预设 22 张（JPEG ≤1080）3.64s 完成；停止 456MB→9MB、CPU 0。
+4. **JPEG 系数级无损重压**：新增 `src/jpegopt.rs`（mozjpeg-sys，`unwinding`+`jpegtran` 特性，no SIMD 免 nasm；`catch_unwind` 包 C 回调），
+   同时试 baseline 与 `jpeg_simple_progression` 取小；`keep_exif` 决定 `JCOPYOPT_ALL` 或只保 ICC（`JCOPYOPT_ICC`）；损坏文件（num_warnings>0）拒绝重写。
+   `Settings.jpeg_lossless`（Profile/ini/`settings_rev` 同步）+ 「其他」卡片开关 + CLI `--jpeg-lossless`；仅对未缩放、未加水印、
+   非 TargetSize、源与输出都为真 JPEG 生效。实测真实 JPEG 省 3.6%~9.8%，像素逐字节一致，0.5~2.7s。
+5. **AVIF 输出**：新增 `src/avif.rs`（`ravif 0.13` 编码，`avif-decode 3` + `rav1d` 解码）；`Format::Avif` / `OutFormat::Avif` 全链路接通
+   （下拉选项、`format_desc`、命名示例扩展名、persist `format_of_key("avif")`、EXIF 用线程局部 `set_exif` 交给 ravif `with_exif`，ICC 暂不写入）；
+   预览 `load_preview` 对 AVIF 走 avif-decode（右侧能正常显示压缩结果）；速度档 10，线程预算 = 硬件线程 ÷ 当前 worker 数
+   （Pool 在取任务时 `avif::set_threads`），目标体积 AVIF 探点 6→4。实测 4K 1.2MB→213KB/3.6s/PSNR42.8，2.8MP 771K→384K/1.9s，
+   1080p PNG 1.6M→164K/1.3s，目标 200KB 15.2s→186KB/q77。构建新增 NASM 依赖（rav1d asm）。
+6. 测试 **101 passed + 1 ignored**（新增 jpegopt 3、avif 2、thumbs 快速路径/小图、encode 假 PNG/无损开关/Pool 暂停重配等）。未改版本号/未打包。
