@@ -12,17 +12,17 @@ English: [README.en.md](README.en.md)
 Windows 上的批量图片压缩与加水印工具。**Rust + CPUI 原生控件（纯 CPU 渲染）**，没有 Electron / WebView2 / .NET；
 不联网、不上传，一个 exe 拷走就能跑。
 
-> **2.0.0**：界面内核从 1.x 的 egui/OpenGL 全面换成 CPUI 原生控件（即时 / 保留混合模型 + 软件光栅化），
-> 功能对齐 1.3.0 并带来一批体验与算法改进。1.x（egui 版）源码保留在 git 标签 `v1.3.0`。
+> **2.1.0**：在 2.0.0 的 CPUI 原生界面（纯 CPU 软件渲染，取代 1.x 的 egui/OpenGL）之上，
+> 补齐预览 1:1 细节层与 ICC 色彩管理、AVIF 收尾与 PNG 压缩档位。1.x（egui 版）源码保留在 git 标签 `v1.3.0`。
 
 ## 体积 · 占用 · 性能
 
 | 项目 | 表现 |
 |---|---|
-| 体积 | 安装包约 **6.6 MB**；绿色版单文件约 **16.8 MB**，无需安装任何运行时 |
+| 体积 | 安装包约 **6.8 MB**；绿色版单文件约 **17.5 MB**，无需安装任何运行时 |
 | 依赖 | 无 Electron / WebView2 / .NET，只有 Rust 编译出的一个 exe |
 | 渲染 | CPUI 0.4.3 纯 CPU 软件渲染（Windows GDI 呈现），不依赖 GPU / 显卡驱动；队列虚拟滚动，缩略图与预览后台解码 |
-| 编码 | 全部真实编码器：JPEG 用 mozjpeg-rs（progressive + trellis 量化 + 两遍优化霍夫曼）、另带 JPEG 系数级无损重压（mozjpeg 转码，像素不变）、WebP 用 libwebp（method=5 + sharp YUV）、PNG 无损用 oxipng preset 3 + 透明像素清理、有损 PNG 走自研调色板量化（quantette）、AVIF 用 ravif（rav1e 纯 Rust，速度档 10） |
+| 编码 | 全部真实编码器：JPEG 用 mozjpeg-rs（progressive + trellis 量化 + 两遍优化霍夫曼）、另带 JPEG 系数级无损重压（mozjpeg 转码，像素不变）、WebP 用 libwebp（method=5 + sharp YUV）、PNG 无损用 oxipng（快速 / 标准 / 极致三档 + 透明像素清理）、有损 PNG 走自研调色板量化（quantette）、AVIF 用 ravif（rav1e 纯 Rust，速度档 10，写入 EXIF 与 ICC `colr(prof)`） |
 | 批量 | 后台线程池并行压缩（默认 4 线程，可调 1~16），每张独立进度与节省率 |
 | 文字 | 界面与文字水印均用系统字体（可选字体、可搜）；简 / 繁 / 英三语；深浅色跟随系统，强调色可换 |
 
@@ -31,6 +31,20 @@ Windows 上的批量图片压缩与加水印工具。**Rust + CPUI 原生控件�
 | ![](docs/screenshot-light.png) | ![](docs/screenshot-dark.png) |
 
 > 界面示意为 1.x 时期截图；2.0.0 布局与视觉基本延续，细节已按 CPUI 组件重排。
+
+## 2.1.0 更新
+
+- **预览真实性**：缩放百分比改按原图像素计算（100% = 1 图像像素对 1 物理屏幕像素，顶栏百分比可点 / 快捷键 `1`、`0` 切换 1:1 与适应窗口）；
+  放大到基础预览（≤1600 px）不够用时按需后台加载 1:1 细节层（≤36 MP 全量解码；更大 JPEG 用 DCT 封顶 4096 附近并提示上限），
+  原图、压缩结果、水印预览三层都支持；加载 / 失败 / 封顶在顶栏提示，切图与暂停会释放细节层内存。
+  预览按嵌入 ICC（JPEG APP2 / PNG iCCP / WebP ICCP）用 `moxcms` 转到 sRGB 显示，AdobeRGB 实测与 LittleCMS 一致（±1）。
+- **AVIF 收尾**：输出写入 ICC `colr(prof)` 盒（Pillow/libavif 可原样读出）；目标体积搜索探点 4 → 6，与 JPEG / WebP 对齐；
+  暂停时若正在编码 AVIF 会明确提示「当前这张编码完成后才停下」。
+- **PNG 压缩强度三档**（其他 → PNG 压缩强度，CLI `--png-effort 0|1|2`）：快速（oxipng preset 1）/ 标准（preset 3）/ 极致（preset 5），像素始终无损；
+  实测 1320×820 界面截图 PNG：快速 214.6 KB / 0.5 s、标准 203.4 KB / 1.4 s、极致 196.8 KB / 10.2 s（原文件 258.6 KB）。
+- **界面细节**：对比手柄固定预览区垂直中间、分割线与角标锚定可见画面，放大平移不跑出视口；右侧面板注释小字缩小、小标题加粗；
+  开关轨道与滑条末端对齐（修掉 CPUI 空标签 8 px 尾隙）；自定义宽高改两行输入、窄窗口顶栏自适应收缩，不再裁掉输入框和加减号；
+  锁定宽高比例时按选中图比例联动宽 / 高；勾选换成新一批待处理图时主按钮回到「开始压缩」并重置进度。
 
 ## 2.0.0 更新
 
@@ -68,7 +82,7 @@ Windows 上的批量图片压缩与加水印工具。**Rust + CPUI 原生控件�
 
 - **两档压缩**：按质量（0–100，100 = 无损）或按目标体积（KB）；质量档带 45 / 68 / 78 / 90 / 100 快捷档位
 - **输出格式**：保持原格式 / JPEG / PNG / WebP / AVIF，选完有适用场景说明
-- **前后对比**：拖动圆形手柄看原图与结果，带真实体积、节省率、耗时；支持滚轮缩放与放大后平移
+- **前后对比**：拖动圆形手柄看原图与结果，带真实体积、节省率、耗时；支持滚轮缩放与放大后平移；缩放按原图像素真实比例显示（点击顶栏百分比或按 `1` / `0` 在 1:1 与适应窗口间切换，放大时按需加载 1:1 细节层）
 - **尺寸调整**：按百分比 / 最长边 / 指定宽高 / 自定义宽高，可锁宽高比例、不放大
 - **水印**：文字 / 图片水印，九宫格定位、透明度、旋转、平铺与间距、边距、颜色；文字支持 `{name}` `{date}` 占位符与系统字体选择；
   支持「只加水印，不压缩」
@@ -82,7 +96,7 @@ Windows 上的批量图片压缩与加水印工具。**Rust + CPUI 原生控件�
 
 ## 下载安装
 
-- 安装包：`dist/installer/SpryPic-Setup-2.0.0.exe`（Inno Setup，沿用 1.x 的 AppId，老用户覆盖升级即可，配置保留）
+- 安装包：`dist/installer/SpryPic-Setup-2.1.0.exe`（Inno Setup，沿用 1.x 的 AppId，老用户覆盖升级即可，配置保留）
 - 绿色版：直接运行 `SpryPic.exe`，设置优先读写 exe 同目录 `settings.ini`，其次 `%APPDATA%\SpryPic\settings.ini`
 
 ## 编码与性能强化（2.0.0）
@@ -100,8 +114,8 @@ Windows 上的批量图片压缩与加水印工具。**Rust + CPUI 原生控件�
   baseline / progressive 两种都编取更小；真实 JPEG 实测省 3.6%~9.8%，像素逐字节一致（PIL 对比 True），0.5~2.7s 一张。
 - **AVIF 输出**：`ravif` 纯 Rust 编码（8-bit、alpha、EXIF），`avif-decode` 解码右侧预览；速度档 10、按 worker 数分配线程
   （只选 1 张时吃满 4 线程）。4K 壁纸 1.2MB→213KB（3.6s，PSNR 42.8dB）、2.8MP 771KB→384KB（1.9s）、1080p PNG 1.6MB→164KB（1.3s）；
-  目标体积 4K→200KB 搜索 4 探点得 186KB（15.2s）。ICC 透传暂未写入 AVIF。
-- 测试 **101 passed**（新增假 PNG 按真格式压缩、JPEG 无损像素一致/元数据开关、AVIF 往返/魔数、缩略图四格式快速路径、暂停重配池等）。
+  目标体积 4K→200KB 搜索得 186KB（15.2s，2.1.0 起探点 4 → 6、ICC 写入 `colr(prof)` 盒）。
+- 测试 **113 passed**（新增假 PNG 按真格式压缩、JPEG 无损像素一致/元数据开关、AVIF 往返/魔数、缩略图四格式快速路径、暂停重配池、PNG 三档无损、AVIF ICC、预览 1:1 细节层与 ICC 色彩管理等单测）。
 
 ## 构建
 
@@ -124,7 +138,7 @@ CI（`.github/workflows/build.yml`）在 `main` 推送 / PR 时编译、跑测�
 - exe 名（`SpryPic.exe`）、安装目录 / AppId、配置与会话文件位置均与 1.x 保持一致，升级不丢设置。
 - 2.0.0 已包含：AVIF 输出（ravif 编码、avif-decode 预览）、JPEG 系数级无损重压（「其他 → JPEG 无损重压」开关，mozjpeg 转码路径）、
   缩略图降采样解码、暂停中改参数 / 并发数即时生效并回收内存。
-- 仍待做：PNG 压缩档位化、窗口云母 / 亚克力（详见 `docs/ROADMAP_1.x.md` 与 `docs/CAESIUM_RESEARCH.md`）。
+- 仍待做：窗口云母 / 亚克力、超大非 JPEG 细节层的内存峰值、AVIF 单张编码可中断（详见 `docs/ROADMAP_1.x.md` 与 `docs/CAESIUM_RESEARCH.md`）。
 
 ## 隐私
 

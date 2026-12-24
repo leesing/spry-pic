@@ -3112,7 +3112,7 @@ dependencies = [
 
 [[package]]
 name = "sprypic"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "avif-decode",
  "cpui",
@@ -3121,6 +3121,7 @@ dependencies = [
  "libc",
  "libdeflater",
  "libwebp-sys2 0.2.0",
+ "moxcms",
  "mozjpeg-rs",
  "mozjpeg-sys",
  "oxipng",

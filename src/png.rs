@@ -34,7 +34,31 @@ use palette::Srgb;
 use quantette::{
     dither::FloydSteinberg, ImageRef, PaletteBuf, PaletteSize, Pipeline, QuantizeMethod,
 };
+use std::cell::Cell;
 use std::collections::HashMap;
+
+thread_local! {
+    /// 当前线程 PNG 压缩强度（0 快速 / 1 标准 / 2 极致），由 `encode::run_at` 用守卫设置
+    static EFFORT: Cell<u8> = const { Cell::new(1) };
+}
+
+pub struct EffortGuard(u8);
+
+impl Drop for EffortGuard {
+    fn drop(&mut self) {
+        EFFORT.with(|c| c.set(self.0));
+    }
+}
+
+/// 设置当前线程的 PNG 压缩强度；离开作用域自动恢复。
+pub fn set_effort(effort: u8) -> EffortGuard {
+    let prev = EFFORT.with(|c| c.replace(effort.min(2)));
+    EffortGuard(prev)
+}
+
+fn current_effort() -> u8 {
+    EFFORT.with(|c| c.get())
+}
 
 /// oxipng 重压用的 deflate 级别。12 比 10 慢 2.7 倍、只小 4%，这里取 10。
 const DEFLATE_LEVEL: u8 = 10;
@@ -107,7 +131,12 @@ pub fn encode_lossless(img: &DynamicImage) -> Result<Vec<u8>, String> {
     let raw = oxipng::RawImage::new(w, h, color, depth, data)
         .map_err(|e| tf("PNG 编码失败：{}", &[&e]))?;
 
-    let mut opts = oxipng::Options::from_preset(3);
+    let preset = match current_effort() {
+        0 => 1, // 快速：libdeflate 10 + NONE/Bigrams
+        2 => 5, // 极致：关闭快速评估 + Brute 8 行 + libdeflate 12
+        _ => 3, // 标准：NONE/SUB/Entropy/Bigrams/BigEnt/Brute 3 行 + libdeflate 11
+    };
+    let mut opts = oxipng::Options::from_preset(preset);
     opts.interlace = Some(false);
     opts.optimize_alpha = true;
     raw.create_optimized_png(&opts)
@@ -309,9 +338,12 @@ fn options(filters: &[oxipng::FilterStrategy]) -> oxipng::Options {
     let mut o = oxipng::Options::default();
     // 交错 PNG 要分几次才能画完，只对网页渐进显示有意义，本地文件徒增体积
     o.interlace = Some(false);
-    o.deflater = oxipng::Deflater::Libdeflater {
-        compression: DEFLATE_LEVEL,
+    let level = match current_effort() {
+        0 => 5,
+        2 => 12,
+        _ => DEFLATE_LEVEL,
     };
+    o.deflater = oxipng::Deflater::Libdeflater { compression: level };
     o.filters = filters.iter().cloned().collect();
     o
 }
@@ -641,6 +673,34 @@ mod tests {
             quantized.bytes.len() * 100 < lossless.len() * 95,
             "64 色量化是无损的 {:.0}%，一点没省",
             100.0 * quantized.bytes.len() as f64 / lossless.len() as f64
+        );
+    }
+
+    #[test]
+    fn effort_levels_are_all_lossless_and_valid() {
+        // 柔和渐变 PNG：三种强度都应无损（解回来逐字节一致），且强度越高体积不增
+        let (w, h) = (240u32, 160u32);
+        let img = DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |x, y| {
+            let r = (x * 255 / w) as u8;
+            let g = (y * 255 / h) as u8;
+            let b = (((x + y) * 120 / (w + h)) as u8).wrapping_add(40);
+            image::Rgb([r, g, b])
+        }));
+        let want = img.to_rgba8().into_raw();
+        let mut sizes = Vec::new();
+        for e in 0..=2u8 {
+            let g = set_effort(e);
+            let bytes = encode_lossless(&img).expect("PNG 编码应成功");
+            drop(g);
+            assert_eq!(current_effort(), 1, "守卫离开作用域应恢复默认强度");
+            let back = image::load_from_memory(&bytes).unwrap().to_rgba8().into_raw();
+            assert_eq!(back, want, "effort {e} 必须保持像素不变");
+            assert!(crate::encode::cancelled() == false);
+            sizes.push(bytes.len());
+        }
+        assert!(
+            sizes[0] >= sizes[1] && sizes[1] >= sizes[2],
+            "快速 / 标准 / 极致 体积应逐档不增: {sizes:?}"
         );
     }
 }

@@ -664,7 +664,7 @@ fn fit_target_lossy(img: DynamicImage, fmt: Format, target: u64) -> Result<Encod
         let use_444 = bpp >= 0.9;
         // WebP 细调（method=5 + sharp_yuv）后体积曲线更陡一点，给 6 个探点更稳；
         // AVIF 单次编码以秒计，减到 4 个探点
-        let probes = if fmt == Format::Avif { 4 } else { 6 };
+        let probes = 6;
         let fit = search_best((1, 100), 85, probes, target, |q| {
             let bytes = encode_chroma(&cur, fmt, q as u8, use_444)?;
             Ok(Probe {
@@ -1337,6 +1337,8 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
     if cancelled() {
         return Err(String::from(CANCELLED));
     }
+    // PNG 压缩强度走线程局部守卫（像 AVIF EXIF 一样），所有 PNG 编码路径自动生效
+    let _png_effort_guard = crate::png::set_effort(s.png_effort);
 
     // 真实格式按魔数识别一次：假 .png（实为 JPEG）等错扩展名不能被当成 PNG 去压
     let src_fmt = source_format(src);
@@ -1480,6 +1482,7 @@ pub fn run_at(src: &Path, s: &Settings, seq: usize) -> Result<Outcome, String> {
         None
     };
     let _avif_exif_guard = crate::avif::set_exif(avif_exif);
+    let _avif_icc_guard = crate::avif::set_icc(icc.as_ref().map(|i| i.data()));
     let enc = if wm_only {
         // 只加水印：不缩放、不改格式、不参与「不超过原图」的体积守卫——只加水印
         // 必然要让体积变大，硬压回原图大小等于偷偷降质量。JPEG/WebP 按 92 重编

@@ -43,6 +43,7 @@ pub struct Profile {
     pub no_upscale: bool,
     pub sharpen: bool,
     pub jpeg_lossless: bool,
+    pub png_effort: u8,
 }
 
 impl Profile {
@@ -62,6 +63,7 @@ impl Profile {
             no_upscale: s.no_upscale,
             sharpen: s.sharpen,
             jpeg_lossless: s.jpeg_lossless,
+            png_effort: s.png_effort,
         }
     }
 
@@ -81,6 +83,7 @@ impl Profile {
         s.no_upscale = self.no_upscale;
         s.sharpen = self.sharpen;
         s.jpeg_lossless = self.jpeg_lossless;
+        s.png_effort = self.png_effort;
     }
 
     /// 一句话摘要，显示在预设下拉里，不用点进去就知道大概是什么参数
@@ -114,7 +117,7 @@ impl Profile {
         format!("{fmt} · {comp} · {size}")
     }
 
-    fn kv(&self) -> [(&'static str, String); 14] {
+    fn kv(&self) -> [(&'static str, String); 15] {
         [
             ("mode", key_of_mode(self.mode)),
             ("target_kb", self.target_kb.to_string()),
@@ -130,6 +133,7 @@ impl Profile {
             ("no_upscale", self.no_upscale.to_string()),
             ("sharpen", self.sharpen.to_string()),
             ("jpeg_lossless", self.jpeg_lossless.to_string()),
+            ("png_effort", self.png_effort.to_string()),
         ]
     }
 }
@@ -643,6 +647,11 @@ fn apply_profile_kv(s: &mut Settings, k: &str, v: &str) {
         "no_upscale" => s.no_upscale = v == "true",
         "sharpen" => s.sharpen = v == "true",
         "jpeg_lossless" => s.jpeg_lossless = v == "true",
+        "png_effort" => {
+            if let Some(n) = num(v) {
+                s.png_effort = n.min(2) as u8;
+            }
+        }
         _ => {}
     }
 }
@@ -899,6 +908,8 @@ mod tests {
         store.settings.naming = Naming::FolderSeq;
         store.settings.suffix = String::from("_small");
         store.settings.concurrency = 7;
+        store.settings.png_effort = 2;
+        store.settings.jpeg_lossless = true;
         store.lang = LangChoice::En;
         store.custom.push(Preset {
             name: String::from("我的常用"),
@@ -924,6 +935,8 @@ mod tests {
         assert_eq!(back.settings.out_dir, "D:/导出/图片");
         assert_eq!(back.settings.naming, Naming::FolderSeq);
         assert_eq!(back.settings.suffix, "_small");
+        assert_eq!(back.settings.png_effort, 2, "PNG 压缩强度应随配置落盘/读回");
+        assert!(back.settings.jpeg_lossless);
         assert_eq!(back.settings.concurrency, 7);
         assert_eq!(back.lang, LangChoice::En);
         assert_eq!(back.custom.len(), 1);

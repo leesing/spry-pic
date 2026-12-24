@@ -889,6 +889,13 @@ impl SpryApp {
     }
 
     fn pause_run(&mut self) {
+        // AVIF 编码内部不可中断：如果当前确实有 AVIF 在编，提示用户这张会先编完再停
+        let avif_active = self.settings.format == OutFormat::Avif
+            && !self.settings.wm_only
+            && self
+                .items
+                .iter()
+                .any(|it| it.status == ItemStatus::Working);
         if let Some(pool) = self.pool.as_ref() {
             pool.pause(true);
         }
@@ -903,10 +910,12 @@ impl SpryApp {
         encode::trim_working_set();
         if self.phase == Phase::Running {
             self.phase = Phase::Paused;
-            self.notify(
-                String::from(t("已暂停：点「继续」或按空格恢复")),
-                ToastTone::Info,
-            );
+            let msg = if avif_active {
+                String::from(t("已暂停：AVIF 编码较慢且不可中途打断，当前这张会先编完再停下；其余任务已停下等待"))
+            } else {
+                String::from(t("已暂停：点「继续」或按空格恢复"))
+            };
+            self.notify(msg, if avif_active { ToastTone::Warning } else { ToastTone::Info });
             self.save_session();
         }
     }
@@ -1324,7 +1333,7 @@ impl SpryApp {
             &mut self.font_families,
             t("跟随系统（内置字体）"),
         );
-        ui.text(t("更改字体后重启生效")).text_sm().muted();
+        hint(ui, t("更改字体后重启生效"));
     }
 
     // ---------------------------------------------------------------- 界面：队列栏
@@ -1827,6 +1836,10 @@ impl SpryApp {
         let sel = self.selected.min(n.saturating_sub(1));
         let mut goto: Option<usize> = None;
         let mut toggle_full = false;
+        let mut toggle_actual = false;
+        // 很窄的窗口里把顶栏的尺寸 / 缩放 / 细节提示收起，给预览区省出最小宽度，
+        // 右侧参数栏就不会被挤到窗口外（输入框和加减号始终完整可见）
+        let compact_bar = ui.window_size().0 < 1000.0;
 
         ui.column()
             .fill()
@@ -1956,11 +1969,31 @@ impl SpryApp {
                             .justify_end()
                             .gap(10)
                             .children(|ui| {
-                                if let Some((w, h)) = dims {
-                                    ui.text(format_args!("{w}×{h}")).text_sm().muted();
-                                }
-                                if let Some(z) = zoom {
-                                    ui.text(format_args!("{z:.0}%")).text_sm().muted();
+                                if !compact_bar {
+                                    if let Some((w, h)) = dims {
+                                        ui.text(format_args!("{w}×{h}")).text_sm().muted();
+                                    }
+                                    if let Some(z) = zoom {
+                                        let at_actual = self.preview.is_actual_pixels();
+                                        let tip = if at_actual {
+                                            t("点击或按 0 适应窗口")
+                                        } else {
+                                            t("点击或按 1 切换到 1:1 原始像素")
+                                        };
+                                        let zb = ui
+                                            .button(format_args!("{z:.0}%"))
+                                            .ghost()
+                                            .small()
+                                            .tooltip(tip)
+                                            .response();
+                                        hand(ui, &zb);
+                                        if zb.clicked() {
+                                            toggle_actual = true;
+                                        }
+                                    }
+                                    if let Some(note) = self.preview.detail_note() {
+                                        ui.text(note).text_sm().muted().truncate();
+                                    }
                                 }
                                 let full_btn = ui
                                     .button(full_tip)
@@ -2015,6 +2048,13 @@ impl SpryApp {
         }
         if toggle_full {
             self.preview_full = !self.preview_full;
+        }
+        if toggle_actual {
+            if self.preview.is_actual_pixels() {
+                self.preview.fit_to_window();
+            } else {
+                self.preview.show_actual_pixels();
+            }
         }
     }
 
@@ -2190,7 +2230,12 @@ impl SpryApp {
         let running = self.phase == Phase::Running;
         let paused = self.phase == Phase::Paused;
         let busy = running || paused;
-        let restart = !busy && (self.phase == Phase::Done || has_out);
+        // 已完成的结果都被取消勾选、当前勾选的是新一批待处理图片时，按钮回到「开始压缩」
+        let has_pending_checked = self
+            .items
+            .iter()
+            .any(|i| i.checked && i.status == ItemStatus::Pending);
+        let restart = is_restart_ready(self.phase, has_out, has_pending_checked);
         let wm_bad = self.wm_problem();
         let can = checked > 0 && wm_bad.is_none();
         let wm = self.settings.wm_on || self.settings.wm_only;
@@ -2203,7 +2248,13 @@ impl SpryApp {
             .map(|t| now.duration_since(t).as_secs_f32().clamp(0.001, 0.1))
             .unwrap_or(0.016);
         self.last_progress_at = Some(now);
-        let target = self.progress.clamp(0.0, 1.0);
+        // 上一批已跑完但勾选里只剩下新的待处理图片：进度回到 0，和「开始压缩」按钮一致
+        let fresh_pending = !busy && self.phase == Phase::Done && !has_out && has_pending_checked;
+        let target = if fresh_pending {
+            0.0
+        } else {
+            self.progress.clamp(0.0, 1.0)
+        };
         let diff = target - self.shown_progress;
         if diff.abs() > 0.002 {
             self.shown_progress += diff * (1.0 - (-dt * 11.0).exp());
@@ -2370,7 +2421,7 @@ impl SpryApp {
                             if stop_btn.clicked() {
                                 do_stop = true;
                             }
-                        } else if has_out || self.phase == Phase::Done {
+                        } else if has_out || (self.phase == Phase::Done && !has_pending_checked) {
                             let open_btn = ui
                                 .button(t("打开输出目录"))
                                 .icon(IconName::FolderOpen)
@@ -2640,7 +2691,7 @@ impl SpryApp {
             }
         });
         ui.text(path.display().to_string()).text_sm().muted().truncate();
-        ui.text(t("当前参数与外观都记在这里")).text_sm().muted();
+        hint(ui, t("当前参数与外观都记在这里"));
         ui.row().w_fill().items_center().gap(8).children(|ui| {
             let reset_btn = ui.button(t("恢复初始设置")).outline().response();
             hand(ui, &reset_btn);
@@ -2864,7 +2915,7 @@ fn card_header(
             }
             ui.spacer();
             if let Some(sw) = switch {
-                if ui.switch(sw, "").changed() {
+                if compact_switch(ui, sw) {
                     switched = true;
                 }
             }
@@ -2994,6 +3045,21 @@ fn hand(ui: &mut Ui<'_>, r: &Response) {
     }
 }
 
+/// 空标签开关在 CPUI 里会为「空文字」多留一个 LABEL_GAP（8 px），轨道看起来比滑条末端
+/// 内缩 8 px；用固定 36 px 宽的容器包住（轨道正好 36），让轨道右缘与内容右缘对齐。
+fn compact_switch(ui: &mut Ui<'_>, on: &mut bool) -> bool {
+    let mut changed = false;
+    let ((), resp) = ui
+        .container(Style::row().w(36).h(20))
+        .children_with_response(|ui| {
+            if ui.switch(on, "").changed() {
+                changed = true;
+            }
+        });
+    hand(ui, &resp);
+    changed
+}
+
 /// 一行开关：左侧文字、右侧胶囊开关（开关右边不再跟文字）
 fn switch_row(ui: &mut Ui<'_>, label: &str, on: &mut bool, tip: &str) {
     let ((), resp) = ui
@@ -3003,12 +3069,36 @@ fn switch_row(ui: &mut Ui<'_>, label: &str, on: &mut bool, tip: &str) {
         .children_with_response(|ui| {
             ui.text(label).text_sm().muted();
             ui.spacer();
-            ui.switch(on, "");
+            compact_switch(ui, on);
         });
     hand(ui, &resp);
     if !tip.is_empty() {
         ui.tooltip(&resp, tip);
     }
+}
+
+/// 主按钮是否显示为「重新压缩 / 重新处理 / 重新加水印」：
+/// 只有在当前勾选里已有处理结果，或整批已经跑完（且勾选里没有新的待处理项）时才显示。
+fn is_restart_ready(phase: Phase, has_out: bool, has_pending_checked: bool) -> bool {
+    let busy = matches!(phase, Phase::Running | Phase::Paused);
+    !busy && (has_out || (phase == Phase::Done && !has_pending_checked))
+}
+
+/// 右侧面板的说明 / 注释小字：比正文小一号，避免和控件标签抢注意力
+fn hint(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
+    ui.text(text).text_size(11.0).muted();
+}
+
+/// 锁定宽高比例时：由宽按选中图比例算高（四舍五入，限制在输入框范围）
+fn linked_height(w: u32, orig_w: u32, orig_h: u32) -> u32 {
+    let v = (w as f64 * orig_h.max(1) as f64 / orig_w.max(1) as f64).round();
+    v.clamp(16.0, 20000.0) as u32
+}
+
+/// 锁定宽高比例时：由高按选中图比例算宽
+fn linked_width(h: u32, orig_w: u32, orig_h: u32) -> u32 {
+    let v = (h as f64 * orig_w.max(1) as f64 / orig_h.max(1) as f64).round();
+    v.clamp(16.0, 20000.0) as u32
 }
 
 fn slider_row(ui: &mut Ui<'_>, label: &str, value: &mut u32, range: RangeInclusive<u32>, unit: &str) {
@@ -3121,7 +3211,7 @@ fn compress_card(
             }
         }
         ui.row().w_fill().items_center().children(|ui| {
-            ui.text(t("预设")).text_sm().muted();
+            ui.text(t("预设")).text_sm().muted().font_semibold();
             ui.spacer();
             let save_preset_btn = ui
                 .button(t("存为预设"))
@@ -3145,7 +3235,7 @@ fn compress_card(
             };
             act.picked_preset = Some((p.name.clone(), p.profile.clone()));
         }
-        ui.text(prof.summary()).text_sm().muted();
+        hint(ui, prof.summary());
         if matched >= base {
             let name = store.custom[matched - base].name.clone();
             let del_btn = ui.button(t("删除这个预设")).small().ghost().response();
@@ -3156,7 +3246,7 @@ fn compress_card(
         }
 
         // ---------- 压缩等级 ----------
-        ui.text(t("压缩等级")).text_sm().muted();
+        section_label(ui, t("压缩等级"));
         let by_quality = s.mode != CompressMode::TargetSize;
         let mut pick_q = if by_quality { 0u8 } else { 1u8 };
         let ((), seg_r) = ui.row().w_fill().children_with_response(|ui| {
@@ -3204,13 +3294,14 @@ fn compress_card(
                     .w(120);
                 ui.text("KB").text_sm().muted();
             });
-            ui.text(t("先压进预算（PNG 先量化、其它先调质量），装不下才缩长宽"))
-                .text_sm()
-                .muted();
+            hint(
+                ui,
+                t("先压进预算（PNG 先量化、其它先调质量），装不下才缩长宽"),
+            );
         }
 
         // ---------- 输出格式 ----------
-        ui.text(t("输出格式")).text_sm().muted();
+        section_label(ui, t("输出格式"));
         let mut fmt_idx = match s.format {
             OutFormat::Jpeg => 1usize,
             OutFormat::Png => 2,
@@ -3380,31 +3471,74 @@ fn resize_card(
                 });
             }
             SizeMode::Exact => {
-                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                let sel_dims = items
+                    .get(selected)
+                    .and_then(|i| i.dims)
+                    .filter(|&(w, h)| w > 0 && h > 0);
+                let lock_now = s.px_mode == PxMode::Contain;
+                let mut w_changed = false;
+                let mut h_changed = false;
+                // 宽高各占一行（小窗口 / 英文界面下也不会把第二个输入框挤出卡片）
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
                     ui.text(t("宽")).text_sm().muted();
+                    ui.spacer();
                     let e = ui
                         .number_input(&mut s.width, 16..=20000)
                         .step(10)
+                        .small()
                         .w_fill();
-                    *focused |= e.response().focused();
-                    ui.text("×").text_sm().muted();
+                    let r = e.response();
+                    *focused |= r.focused();
+                    w_changed = r.changed();
+                });
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
                     ui.text(t("高")).text_sm().muted();
+                    ui.spacer();
                     let e = ui
                         .number_input(&mut s.height, 16..=20000)
                         .step(10)
+                        .small()
                         .w_fill();
-                    *focused |= e.response().focused();
+                    let r = e.response();
+                    *focused |= r.focused();
+                    h_changed = r.changed();
                 });
+                // 锁定比例：按选中图片的宽高比联动另一项（改宽算高、改高算宽）
+                if lock_now {
+                    if let Some((ow, oh)) = sel_dims {
+                        if w_changed && !h_changed {
+                            s.height = linked_height(s.width, ow, oh);
+                        } else if h_changed && !w_changed {
+                            s.width = linked_width(s.height, ow, oh);
+                        }
+                    }
+                }
                 let mut lock = s.px_mode == PxMode::Contain;
                 let was_lock = lock;
                 switch_row(
                     ui,
                     t("锁定宽高比例"),
                     &mut lock,
-                    t("等比缩放并完整放入框内"),
+                    t("按选中图片的宽高比联动宽 / 高；其它比例的图片等比放入这个框"),
                 );
                 if lock != was_lock {
                     s.px_mode = if lock { PxMode::Contain } else { PxMode::Exact };
+                    if lock {
+                        if let Some((ow, oh)) = sel_dims {
+                            s.height = linked_height(s.width, ow, oh);
+                        }
+                    }
+                }
+                if s.px_mode == PxMode::Contain {
+                    if let Some((ow, oh)) = sel_dims {
+                        hint(
+                            ui,
+                            tf(
+                                "按选中图 {}×{} 的比例联动宽高；其它比例的图片等比放入这个框",
+                                &[&ow, &oh],
+                            ),
+                        );
+                    }
                 }
             }
         }
@@ -3430,7 +3564,7 @@ fn resize_card(
                     if d.kept_original {
                         line.push_str(t("（原图更小，保持原样）"));
                     }
-                    ui.text(line).text_sm().muted();
+                    hint(ui, line);
                 }
                 None => {}
             }
@@ -3445,7 +3579,7 @@ fn resize_card(
             if kept > 0 {
                 line.push_str(&tf("，{} 张保持原样", &[&kept]));
             }
-            ui.text(line).text_sm().muted();
+            hint(ui, line);
         }
             });
     });
@@ -3707,7 +3841,7 @@ fn output_card(
         // 选好才切过去，取消就滑回「原文件夹」，可以再次点击
         let mut pick = if pending || !same { 1u8 } else { 0u8 };
         ui.row().w_fill().items_center().gap(8).children(|ui| {
-            ui.text(t("保存位置")).text_sm().muted();
+            ui.text(t("保存位置")).text_sm().muted().font_semibold();
             ui.spacer();
             let ((), seg_r) = ui.row().w(210).children_with_response(|ui| {
                 ui.segmented(&mut pick).w_fill().children(|g| {
@@ -3763,7 +3897,7 @@ fn output_card(
         }
 
         // ---------- 重命名格式 ----------
-        ui.text(t("重命名格式")).text_sm().muted();
+        section_label(ui, t("重命名格式"));
         let e = ui
             .text_input(&mut s.name_template)
             .small()
@@ -3811,10 +3945,7 @@ fn output_card(
             *focused |= r.focused();
         });
         let shown = sample_name_elided(s, items.get(selected), checked_n, 34);
-        ui.text(format_args!("{} {}", t("例："), shown))
-            .text_sm()
-            .muted()
-            .truncate();
+        hint(ui, format_args!("{} {}", t("例："), shown));
 
         // ---------- 重名时 ----------
         let mut c_idx = match s.conflict {
@@ -3828,7 +3959,7 @@ fn output_card(
             (2usize, t("跳过同名")),
         ];
         ui.row().w_fill().items_center().gap(8).children(|ui| {
-            ui.text(t("重名时")).text_sm().muted();
+            ui.text(t("重名时")).text_sm().muted().font_semibold();
             ui.spacer();
             let c_resp = ui.select(&mut c_idx, &copts).w(160).response();
             hand(ui, &c_resp);
@@ -3882,6 +4013,26 @@ fn other_card(ui: &mut Ui<'_>, s: &mut Settings, open: &mut bool, focused: &mut 
             t("目标体积模式、加水印或缩放时按常规压缩处理")
         );
         switch_row(ui, t("JPEG 无损重压"), &mut s.jpeg_lossless, &jl_tip);
+        let mut effort = s.png_effort.min(2);
+        let ((), effort_resp) = ui
+            .row()
+            .w_fill()
+            .items_center()
+            .gap(8)
+            .children_with_response(|ui| {
+                ui.text(t("PNG 压缩强度")).text_sm().muted();
+                ui.spacer();
+                ui.segmented(&mut effort).children(|g| {
+                    g.item(0u8, t("快速"));
+                    g.item(1u8, t("标准"));
+                    g.item(2u8, t("极致"));
+                });
+            });
+        ui.tooltip(
+            &effort_resp,
+            t("只影响 PNG 用 oxipng 重压时的耗时与体积：快速更快，极致更小但更慢（像素不变）"),
+        );
+        s.png_effort = effort;
         slider_row(ui, t("并发数"), &mut s.concurrency, 1..=16, "");
         let _ = focused;
             });
@@ -3986,7 +4137,8 @@ impl App for SpryApp {
             self.preview_full = false;
         }
 
-        // 空格：开始 / 暂停 / 继续（输入框聚焦、有对话框时不抢）
+        // 空格：开始 / 暂停 / 继续（输入框聚焦、有对话框时不抢）；
+        // 预览缩放：1 = 1:1 原始像素，0 = 适应窗口
         let modal = self.settings_open
             || self.about_open
             || self.save_dialog.is_some()
@@ -4001,6 +4153,15 @@ impl App for SpryApp {
                         self.start();
                     }
                 }
+            }
+        }
+        if !self.text_focused && !modal {
+            let typed = ui.input().text.clone();
+            if typed.contains('1') {
+                self.preview.show_actual_pixels();
+            }
+            if typed.contains('0') {
+                self.preview.fit_to_window();
             }
         }
 
@@ -4272,6 +4433,13 @@ fn parse_cli(settings: &mut Settings) -> Cli {
                 overrides = true;
                 continue;
             }
+            "--png-effort" => {
+                if let Some(v) = args.next().and_then(|v| v.to_string_lossy().parse::<u32>().ok()) {
+                    settings.png_effort = v.min(2) as u8;
+                    overrides = true;
+                }
+                continue;
+            }
             "--report" => {
                 // 无窗口批处理由 main() 预先识别并处理，这里只吞掉参数值
                 let _ = args.next();
@@ -4455,6 +4623,7 @@ fn settings_rev(s: &Settings) -> u64 {
     (
         s.keep_exif,
         s.jpeg_lossless,
+        s.png_effort,
         s.wm_on,
         s.wm_only,
         s.wm_kind,
@@ -5036,6 +5205,33 @@ fn main() -> Result<(), cpui::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_button_only_when_checked_has_results_or_batch_finished() {
+        // 勾选的都已处理完 → 重新压缩
+        assert!(is_restart_ready(Phase::Done, true, false));
+        // 收尾后勾选里只有新的待处理（旧的完成项未勾选）→ 初始文案
+        assert!(!is_restart_ready(Phase::Done, false, true));
+        // 收尾后没有任何待处理（例如全是失败可重试）→ 重新压缩
+        assert!(is_restart_ready(Phase::Done, false, false));
+        // 运行 / 暂停中不显示
+        assert!(!is_restart_ready(Phase::Running, true, false));
+        assert!(!is_restart_ready(Phase::Paused, true, false));
+        // 空闲未跑过 → 初始文案
+        assert!(!is_restart_ready(Phase::Idle, false, true));
+    }
+
+    #[test]
+    fn locked_size_links_other_side_by_selected_image_ratio() {
+        // 3840×2160（16:9）：宽 1580 → 高 889；高 1080 → 宽 1920
+        assert_eq!(linked_height(1580, 3840, 2160), 889);
+        assert_eq!(linked_width(1080, 3840, 2160), 1920);
+        // 4:3 竖图 3000×4000：宽 900 → 高 1200
+        assert_eq!(linked_height(900, 3000, 4000), 1200);
+        // 范围夹在输入框 16..=20000
+        assert_eq!(linked_height(20000, 3000, 4000), 20000);
+        assert_eq!(linked_width(10, 3000, 4000), 16);
+    }
 
     #[test]
     fn index_digits_scale_with_checked_count() {

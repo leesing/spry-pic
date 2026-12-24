@@ -459,3 +459,66 @@ CPUI 源码位置：`C:/Users/Administrator/.cargo/registry/src/index.crates.io-
    （Pool 在取任务时 `avif::set_threads`），目标体积 AVIF 探点 6→4。实测 4K 1.2MB→213KB/3.6s/PSNR42.8，2.8MP 771K→384K/1.9s，
    1080p PNG 1.6M→164K/1.3s，目标 200KB 15.2s→186KB/q77。构建新增 NASM 依赖（rav1d asm）。
 6. 测试 **101 passed + 1 ignored**（新增 jpegopt 3、avif 2、thumbs 快速路径/小图、encode 假 PNG/无损开关/Pool 暂停重配等）。未改版本号/未打包。
+
+---
+
+## 十、2026-12-23 P0：预览真实 1:1 细节层 + ICC 色彩管理
+
+> 仍未提交 / 未升版本 / 未重新打包；`cargo test --release` 109 passed + 1 ignored。
+
+1. **真实缩放语义**（`preview.rs`）：`layout` 改用 `Content.full_dims`（原图方向纠正后的真实尺寸），不再用缩到 1600 的 `preview_dims`；
+   `zoom_percent` 按物理像素计算（`img.w * pixel_scale / 原图宽 * 100`），100% = 1 图像像素对 1 屏幕物理像素；`pixel_scale` 每帧取
+   `ui.scale_factor()`。`max_zoom` 动态允许最多 800% 原始像素（至少 2× 适应）；`show_actual_pixels` / `fit_to_window` /
+   `is_actual_pixels` 提供 1:1 / 适应切换：顶栏百分比改成 ghost 按钮（悬停提示含快捷键）、键盘 `1` / `0`（`ui.input().text`，无焦点且无弹窗时）、
+   双击仍回适应；底部提示改显示真实百分比。
+2. **按需 1:1 细节层**：`Content` 增 `full_dims`，`is_full()` 判是否全分辨率。`load_detail(path)`：
+   - JPEG 走 `decode_jpeg_detail`：≤36 MP 全量 zune 解码；超过上限用 `pick_jpeg_scale` 选 DCT 档位直接降采样到 4096 附近（48 MP 8000×6000 → Half 4000×3000，避免全量解码 + Lanczos）；
+   - PNG/WebP/AVIF 等：完整解码，超 `DETAIL_MAX_PIXELS`（36 MP）缩到 `DETAIL_CAP_EDGE`（4096）；解码后统一应用 ICC。
+   触发：`wants_detail(base, 屏幕物理像素)`（`target > preview_dims * 0.92` 且基础层非全分辨率）→ `schedule_details` 向
+   `before_detail_slot` / `after_detail_slot` 提交（latest-wins + serial 校验）；`pick_layer` 在基础层与细节层间按当前目标像素选择，
+   `prepare_scaled` / `paint` 同步。水印预览：原始图细节到位后 `wm_detail_slot` 以细节层为底重算 `make_wm_content`（按原图全分辨率），
+   `wm_detail_layer` 在放大时替代基础水印层。顶栏 `detail_note()` 显示「正在加载 1:1 细节… / 细节加载失败，当前为快速预览 / 超大图细节上限 N px」。
+   暂停 / 停止 `trim_caches()` 清空三层细节并取消槽位，`detail_suppressed` 防止暂停期间自动重载，直到用户再次缩放 / 切图。
+3. **ICC 预览色彩管理**（`icc.rs`）：`Icc::from_bytes` 从已读入文件字节抽取（APP2/iCCP/ICCP），新增
+   `to_srgb_rgba(&mut [u8], width)`：`moxcms::ColorProfile::new_from_slice` → `new_srgb()` → `create_transform_8bit`
+   （`Layout::Rgba` 两侧，alpha 保持），逐行转存；失败不改原像素。`Cargo.toml` 加 `moxcms = "0.8"`（image 间接已依赖 0.8.2，无新增下载/C 依赖）。
+   `preview.rs` 的 `content_from_rgba(..., Some(&Icc))` 统一 `apply_preview_icc`：基础层 / 细节层 / AVIF 分支 / 通用兜底全部经过。
+   注意：`apply_preview_icc` 接收已解析的 `&Icc`（不能拿 profile 裸字节再 `from_bytes`，那是容器格式提取）。
+4. **真机实测**：
+   - AdobeRGB（系统 CNZARGB.ICC）JPEG 预览色块：原始 (200,100,50)/(50,150,200)/(180,180,40) 显示为 (227,100,42)/(0,151,203)/(180,182,0)，与 LittleCMS 参考 (227,100,42)/(0,151,203)/(181,181,0) 一致（±1 为 JPEG 解码误差）。
+   - 3840×2160 JPEG：15% 适应 → 点击百分比 / 按 `1` 到 100%，中心 1px 棋盘格截图像素逐点纯 0/255 交替（确认用了全分辨率细节层，不是 1440 基础层上采样）；压缩后（JPEG q60）左右两侧 1:1 均为真实像素（左纯 0/255，右 q60 近似黑白且均值 128）；按 `0` 回 15%。
+   - 8000×6000（48 MP）JPEG：100% 后 ~3s 内加载完成，顶栏提示「超大图细节上限 4000 px」。
+5. **新增单测**：`detail_layer_is_full_resolution_and_capped_for_huge`、`detail_trigger_and_pick_layer`、`layout_uses_original_dims_for_true_scale`、
+   `preview_icc_bad_profile_keeps_pixels`；`icc.rs` 的 `srgb_profile_transform_keeps_alpha_and_colors`（系统 profile，可选跳过）、
+   `adobe_rgb_profile_is_converted_for_preview`、`from_bytes_extracts_profiles_from_containers`、`invalid_profile_transform_is_noop`。
+6. **已知限制**：>36 MP 的非 JPEG 图（PNG/WebP/AVIF）细节层仍需完整解码后再缩小，超大图会有内存/耗时峰值；AVIF 无 ICC 透传（预览按原值）；
+   细节层不做磁盘/跨项缓存（切图即释放）；暂停后恢复若仍停在 1:1 需再动一下缩放 / 按 `1` 才重载细节。
+
+---
+
+## 十一、2026-12-23 六项界面细节修复（未提交 / 未升版本 / 未打包）
+
+1. **预览手柄 / 角标锚定可见区域**（`preview.rs`）：`handle_input` 与 `paint` 统一先取 `vis = img.intersect(clip)`；分割线 x = 可见区域按 `split` 位置、垂直跨可见画面高度，手柄圆心 y 固定 `clip.y + clip.h/2`；
+   拖动分割线按可见区域坐标换算 `split`。`corner_tag` 改为传 `vis`（适应窗口时=图片矩形，放大后=预览区），左右角标始终可见、不随缩放平移跑出视口。
+2. **右侧面板文字层级**：新增 `hint(ui, text)`（`text_size(11.0).muted()`）用于说明 / 注释 / 例名 / 换算统计等小字；卡片内部小标题（预设、压缩等级、输出格式、保存位置、重命名格式、重名时）改 `font_semibold()`（字号不变）；设置页两处说明同样降为 `hint`。
+3. **开关与滑条右缘对齐**：CPUI 空标签 `ui.switch(on, "")` 会为空的文字节点多留一个 8px `LABEL_GAP`，导致轨道整体左缩；新增 `compact_switch` 用 `Style::row().w(36).h(20)` 固定容器包住，`card_header` 与 `switch_row` 统一改用。实测"其他"卡片开关轨道右缘 x=1291 与滑条轨道末端 x=1291 完全对齐。
+4. **自定义宽高不再溢出**：`resize_card` 的 Exact 分支改为「宽」「高」各占一行（标签左 + `number_input(...).small().w(124)` 右），英文界面 + 1040×640 窗口下两行输入框完整显示。
+5. **锁定宽高比例联动**：`linked_height` / `linked_width` 按选中图比例换算并夹在 16..=20000；锁定开启时改宽自动算高、改高自动算宽，打开锁定开关时由宽同步一次高；开关 tooltip 与下方小字说明「按选中图比例联动；其它比例图等比放入框内」（保留 `PxMode::Contain` 对批量的框内适配语义）。实测 3840×2160 图：宽 1580→高 889，点 + 后 1590×894 同步更新，摘要/换算预览同步。
+6. **主按钮回到初始文案**：`is_restart_ready(phase, has_out, has_pending_checked)` = 非运行/暂停 且（勾选里已有输出 或 （整批 Done 且勾选里没有 Pending））。已完成图片被取消勾选、勾选换成新待处理图片时显示「开始压缩（+水印）」，同时进度回到 0%、隐藏「打开输出目录」按钮（`fresh_pending`）。新增单测 `restart_button_only_when_checked_has_results_or_batch_finished`、`locked_size_links_other_side_by_selected_image_ratio`。
+7. 测试 **111 passed + 1 ignored**；临时脚本与截图已清理。
+
+
+---
+
+## 十二、2026-12-24 预览/界面收尾 + AVIF ICC + PNG 档位，打包 2.1.0（未提交）
+
+1. **尺寸输入窄窗裁切**：`resize_card` Exact 两行输入改 `.w_fill()`；`center_panel` 加 `compact_bar`（窗口宽 < 1000 时隐藏顶栏尺寸 / 缩放 / 细节提示，只留标题与全屏），中心栏最小宽度从 ~216 降到 ~50，右侧 352 宽参数栏在 784 px 客户区宽度下也完整可见（实测 800×560 窗口「其他」「尺寸」卡片不再被挤出窗口）。
+2. **AVIF ICC**（`avif.rs`）：新增线程局部 ICC + `set_icc`（RAII，`encode::run_at` 在 `icc = Icc::load(src)` 后设置）；`encode` 得到 ravif 文件后 `attach_icc`：
+   解析 ISOBMFF 顶层 / meta / iprp / ipco / ipma，`colr(prof)` 盒写入 ICC（已有 colr 则替换、否则追加属性并给主图 item 1 的 ipma 追加关联），重建盒长并修正 `iloc` 所有 extent 绝对偏移（meta 变大后 mdat 后移）；结构异常原样返回不失败。
+   实测 AdobeRGB PNG → AVIF（640×480）：`colr` 盒大小 = 12 + 7940，Pillow 13 打开 `info['icc_profile']` 与源 profile 逐字节相等、解码正常。AVIF 目标体积探点 `4 → 6`（`fit_target_lossy` 统一 `probes = 6`）。
+   `pause_run`：输出 AVIF 且有 Working 项时暂停提示改为「已暂停：AVIF 编码较慢且不可中途打断，当前这张会先编完再停下；其余任务已停下等待」（`ToastTone::Warning`）。
+3. **PNG 压缩强度**：`Settings.png_effort: u8`（0 快速 / 1 标准 / 2 极致，默认 1），并入 Profile 15 项 kv、persist 读写、`settings_rev`；`png.rs` 线程局部 `EFFORT` + `set_effort` 守卫（`run_at` 设置），`encode_lossless` 选 oxipng preset 1/3/5，`encode_palette` 的 `encode_indexed` deflate 级别 5/10/12；UI 在「其他」卡片加三段胶囊（快速/标准/极致 + tooltip），CLI 加 `--png-effort 0|1|2`。
+   实测：1320×820 界面截图（258,554 B）快速 214,567 B / 485 ms、标准 203,442 B / 1,402 ms、极致 196,813 B / 10,203 ms，像素逐字节一致；随机噪声 PNG 三档体积几乎相同（标准/极致同为 3,330,876 B）。
+   新增单测 `png::effort_levels_are_all_lossless_and_valid`、`avif::avif_icc_is_written_as_colr_prof_and_still_decodes`、persist 往返断言 `png_effort`。
+4. **版本与打包**：`Cargo.toml` / `installer/SpryPic.iss` / `installer/build.ps1` 升到 **2.1.0**；`installer/build.ps1 -Version 2.1.0` 产出 `dist/installer/SpryPic-Setup-2.1.0.exe`（6.82 MB）与 `target/release/SpryPic.exe`（17.53 MB）。测试 **113 passed + 1 ignored**。
+5. **仍待做**：窗口云母 / 亚克力（需要 CPUI 暴露 HWND 与透明呈现，当前纯 CPU + GDI 路径不宜硬改）；超大非 JPEG 细节层完整解码内存峰值；AVIF 单张编码不可中断（已加提示）；GIF 动图 / RAW / JXL 仍属 1.x 长期候选。

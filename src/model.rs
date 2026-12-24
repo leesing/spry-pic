@@ -379,6 +379,8 @@ pub struct Settings {
     pub keep_exif: bool,
     /// JPEG 无损重压：系数级重编霍夫曼/扫描，不改像素（仅对未缩放/未加水印、输出仍为 JPEG 时生效）
     pub jpeg_lossless: bool,
+    /// PNG 压缩强度：0 = 快速（oxipng preset 1）、1 = 标准（preset 3）、2 = 极致（preset 5）
+    pub png_effort: u8,
     pub concurrency: u32,
 }
 
@@ -421,6 +423,7 @@ impl Default for Settings {
             wm_only: false,
             keep_exif: true,
             jpeg_lossless: false,
+            png_effort: 1,
             concurrency: 4,
         }
     }

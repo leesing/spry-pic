@@ -11,25 +11,32 @@ Chinese README: [README.md](README.md)
 SpryPic is a desktop batch image compressor and watermarker for Windows, written in **Rust with native CPUI widgets
 (pure CPU rendering)** — no Electron, WebView2 or .NET. Fully offline: no network access, no telemetry. One green exe.
 
-> **2.0.0** replaces the 1.x egui/OpenGL interface with CPUI native widgets (immediate/retained hybrid, software rasterizer).
-> Feature parity with 1.3.0 plus UI, compression and metadata improvements. The 1.x egui edition stays available at tag `v1.3.0`.
+> **2.1.0** builds on the 2.0.0 CPUI native interface (pure CPU rendering, replaced 1.x egui/OpenGL) with a true 1:1 detail
+> preview layer, ICC colour management, AVIF polish and PNG effort levels. The 1.x egui edition stays available at tag `v1.3.0`.
 
 ## Highlights
 
-- **Sizes**: installer ≈ 6.6 MB; portable exe ≈ 16.8 MB.
+- **Sizes**: installer ≈ 6.8 MB; portable exe ≈ 17.5 MB.
 - **Rendering**: CPUI 0.4.3 software rendering (Windows GDI presentation); no GPU driver dependency.
 - **Encoders**: real encoders for every format — mozjpeg-rs (progressive + trellis + 2-pass Huffman) for JPEG,
   libwebp (`method=5`, sharp YUV, lossless alpha) for WebP, oxipng preset 3 with invisible-RGB cleanup for lossless PNG,
   median-cut palette quantization (quantette) for lossy PNG, coefficient-level lossless JPEG recompression via mozjpeg
   transcode, and AVIF via `ravif` (pure-Rust rav1e, speed 10).
 - **Parallel batch**: worker pool (default 4 threads, 1–16), per-item progress and savings.
-- **Preview**: dual-layer before/after view with a draggable round handle, wheel zoom, pan; DCT-scaled JPEG previews with an LRU cache.
+- **Preview**: dual-layer before/after view with a draggable round handle, wheel zoom, pan; DCT-scaled JPEG previews with an LRU cache, true 1:1 detail layer on demand and ICC-managed colours (2.1.0).
 - **Live watermark preview**: right-side layer recomputed in the background as you edit watermark settings.
 - **Queue**: compact two-line rows (name + path), smooth scrolling with auto-follow that yields to manual scroll, animated status icons,
   per-line tooltips, thumbnails decoded by magic bytes (mislabelled `.png` JPEGs still get thumbnails).
 - **Dark mode**: readable corner badges, visible slider tracks, black switch knobs in both states, automatic accent lifting/darkening for contrast.
 - **i18n**: Simplified Chinese, Traditional Chinese and English.
 - **Themes**: light/dark follow the system; accent color and UI font are configurable.
+
+## What's new in 2.1.0
+
+- **True 1:1 preview + ICC**: zoom is relative to original pixels (100% = 1 image pixel per physical screen pixel; click the percentage or press `1` / `0` to toggle 1:1 and fit). A full-resolution detail layer loads on demand past the 1600 px base preview (≤36 MP in full; larger JPEGs capped near 4096 px with a note) for the original, result and live watermark preview. Embedded ICC profiles are converted to sRGB via `moxcms`.
+- **AVIF polish**: ICC profile written as `colr(prof)` (read back exactly by Pillow/libavif); target-size search now uses 6 probes like JPEG/WebP; pausing during an AVIF encode explains that the current image finishes first.
+- **PNG effort levels** (Other → PNG effort, CLI `--png-effort 0|1|2`): Fast (oxipng preset 1) / Standard (preset 3) / Max (preset 5), always pixel-lossless. On a 1320×820 UI screenshot PNG: Fast 214.6 KB / 0.5 s, Standard 203.4 KB / 1.4 s, Max 196.8 KB / 10.2 s (source 258.6 KB).
+- **UI polish**: comparison handle pinned to the preview's vertical centre with divider/badges anchored to the visible picture; smaller helper text and bolder card sub-headings; switch tracks aligned with slider ends; custom width/height on two rows with a responsive top bar for narrow windows; locked aspect ratio links width/height using the selected image; primary button returns to the initial label when the checked set switches to new pending images.
 
 ## Compression upgrades in 2.0.0
 

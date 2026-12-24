@@ -30,10 +30,15 @@ use crate::model::{human_size, Settings};
 pub const TAG: u32 = 0x5350_5631;
 
 const MAX_EDGE: u32 = 1600;
+/// 屏幕需求像素超过基础预览层这个比例时，按需解码 1:1 细节层
+const DETAIL_TRIGGER: f32 = 0.92;
+/// 细节层允许全量解码的像素上限（4K ≈ 8.3 MP、8K ≈ 33.2 MP 都能到真实 1:1）
+const DETAIL_MAX_PIXELS: u64 = 36_000_000;
+/// 超过上限的超大图，细节层封顶到这条长边（仍远高于 1600 基础层）
+const DETAIL_CAP_EDGE: u32 = 4096;
 const FIT_PAD: f32 = 24.0;
 const RADIUS: f32 = 12.0;
 const ZOOM_MIN: f32 = 1.0;
-const ZOOM_MAX: f32 = 8.0;
 const WHEEL_K: f32 = 0.0018;
 const DRAG_THRESHOLD: f32 = 4.0;
 const DOUBLE_CLICK_MS: u64 = 400;
@@ -50,7 +55,10 @@ const CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 /// 一张解码好的预览图（原图 / 压缩结果 / 水印预览共用）。
 struct Content {
     bitmap: Bitmap,
+    /// bitmap 的实际像素尺寸（基础层 ≤ MAX_EDGE，细节层为全分辨率或封顶尺寸）
     preview_dims: (u32, u32),
+    /// 原文件（方向纠正后）的完整像素尺寸，用于真实缩放比例与 1:1 判定
+    full_dims: (u32, u32),
     bytes: u64,
     opaque: bool,
     /// 非不透明源：预乘 alpha 的 RGBA，供重采样走整数快路径
@@ -60,11 +68,25 @@ struct Content {
 }
 
 impl Content {
+    /// 是否已经是原图完整分辨率（小图或已加载/封顶的细节层可能为 true）
+    fn is_full(&self) -> bool {
+        self.preview_dims == self.full_dims
+    }
+
     fn estimated_bytes(&self) -> usize {
         let (w, h) = self.preview_dims;
         let base = (w as usize).saturating_mul(h as usize).saturating_mul(4);
         if self.premul.is_some() { base * 2 } else { base }
     }
+}
+
+/// 把解码出来的 RGBA 按嵌入 ICC 转到 sRGB 显示空间；不改变 alpha 语义。
+fn apply_preview_icc(mut rgba: Vec<u8>, w: u32, icc: Option<&crate::icc::Icc>) -> Vec<u8> {
+    if let Some(profile) = icc {
+        // 失败时 to_srgb_rgba 不改动原像素，页面照常显示原值
+        let _ = profile.to_srgb_rgba(&mut rgba, w.max(1) as usize);
+    }
+    rgba
 }
 
 /// 缩小显示时的预缩放缓存（键：目标物理尺寸）。
@@ -138,6 +160,9 @@ enum MsgKind {
     Before(Option<PathBuf>, Result<Arc<Content>, String>),
     After(Option<PathBuf>, Result<Arc<Content>, String>),
     Wm(Arc<Content>),
+    BeforeDetail(Option<PathBuf>, Result<Arc<Content>, String>),
+    AfterDetail(Option<PathBuf>, Result<Arc<Content>, String>),
+    WmDetail(Arc<Content>),
 }
 
 struct Msg {
@@ -240,9 +265,11 @@ fn probe_image(bytes: &[u8]) -> Result<(image::ImageFormat, (u32, u32), image::m
 fn load_preview(path: &PathBuf) -> Result<Arc<Content>, String> {
     let bytes = std::fs::read(path).map_err(|e| tf("读取失败：{}", &[&e]))?;
     let nbytes = bytes.len() as u64;
+    let icc = crate::icc::Icc::from_bytes(&bytes);
     // AVIF（压缩输出结果）：image crate 不带 AV1 解码器，走 avif-decode（rav1d）
     if crate::avif::is_avif(&bytes) {
         let (w, h, rgba) = crate::avif::decode_rgba(&bytes)?;
+        let full = (w, h);
         let maxe = w.max(h);
         let (raw, pw, ph) = if maxe > MAX_EDGE {
             let di = image::DynamicImage::ImageRgba8(
@@ -255,19 +282,68 @@ fn load_preview(path: &PathBuf) -> Result<Arc<Content>, String> {
         } else {
             (rgba, w, h)
         };
-        return Ok(Arc::new(content_from_rgba(raw, pw, ph, nbytes, path.clone(), None)?));
+        return Ok(Arc::new(content_from_rgba(
+            raw,
+            pw,
+            ph,
+            full,
+            nbytes,
+            path.clone(),
+            None,
+            icc.as_ref(),
+        )?));
     }
     let (fmt, _dims, orientation) = probe_image(&bytes)?;
 
     // JPEG 走降采样 IDCT：只解预览需要的大小；失败再退回通用路径
     if fmt == image::ImageFormat::Jpeg {
-        if let Ok(c) = decode_jpeg_preview(&bytes, path, nbytes, orientation) {
+        if let Ok(c) = decode_jpeg_preview(&bytes, path, nbytes, orientation, icc.as_ref()) {
             return Ok(Arc::new(c));
         }
     }
     let _ = orientation;
-    let c = decode_generic(&bytes, path, nbytes)?;
+    let c = decode_generic(&bytes, path, nbytes, icc.as_ref())?;
     Ok(Arc::new(c))
+}
+
+/// 选 JPEG DCT 降采样档位：长边尽量落到 target 附近；原图比 target 小则全量解。
+fn pick_jpeg_scale(maxe: u32, target: u32) -> Option<zune_jpeg::JpegScale> {
+    use zune_jpeg::JpegScale;
+    if maxe <= target {
+        return None;
+    }
+    let candidates: [(JpegScale, u32); 7] = [
+        (JpegScale::Eighth, 1),
+        (JpegScale::Quarter, 2),
+        (JpegScale::ThreeEighths, 3),
+        (JpegScale::Half, 4),
+        (JpegScale::FiveEighths, 5),
+        (JpegScale::ThreeQuarters, 6),
+        (JpegScale::SevenEighths, 7),
+    ];
+    let mut below: Option<JpegScale> = None;
+    let mut above: Option<JpegScale> = None;
+    for (sc, n) in candidates {
+        let m = (maxe as f32 * n as f32 / 8.0).ceil() as u32;
+        if m <= target {
+            below = Some(sc);
+        } else if above.is_none() {
+            above = Some(sc);
+        }
+    }
+    match (below, above) {
+        (Some(b), Some(a)) => {
+            let bm = (maxe as f32 * b.numerator() as f32 / b.denominator() as f32).ceil() as u32;
+            if bm as f32 >= target as f32 * 0.72 {
+                Some(b)
+            } else {
+                Some(a)
+            }
+        }
+        (Some(b), None) => Some(b),
+        (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }
 }
 
 /// JPEG 预览：zune-jpeg 的 DCT 降采样（1/8 ~ 7/8）直接解到目标尺寸附近。
@@ -276,11 +352,12 @@ fn decode_jpeg_preview(
     path: &PathBuf,
     nbytes: u64,
     orientation: image::metadata::Orientation,
+    icc: Option<&crate::icc::Icc>,
 ) -> Result<Content, String> {
     use zune_jpeg::zune_core::bytestream::ZCursor;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
-    use zune_jpeg::{JpegDecoder, JpegScale};
+    use zune_jpeg::JpegDecoder;
 
     let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut dec = JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
@@ -291,45 +368,18 @@ fn decode_jpeg_preview(
     if w == 0 || h == 0 {
         return Err(String::from("jpeg empty"));
     }
+    let swaps = matches!(
+        orientation,
+        image::metadata::Orientation::Rotate90
+            | image::metadata::Orientation::Rotate270
+            | image::metadata::Orientation::Rotate90FlipH
+            | image::metadata::Orientation::Rotate270FlipH
+    );
+    let full = if swaps { (h, w) } else { (w, h) };
     let maxe = w.max(h);
     let target = MAX_EDGE.min(maxe);
 
-    let candidates: [(JpegScale, u32); 7] = [
-        (JpegScale::Eighth, 1),
-        (JpegScale::Quarter, 2),
-        (JpegScale::ThreeEighths, 3),
-        (JpegScale::Half, 4),
-        (JpegScale::FiveEighths, 5),
-        (JpegScale::ThreeQuarters, 6),
-        (JpegScale::SevenEighths, 7),
-    ];
-    let scale = if maxe <= MAX_EDGE {
-        None
-    } else {
-        let mut below: Option<JpegScale> = None;
-        let mut above: Option<JpegScale> = None;
-        for (sc, n) in candidates {
-            let m = (maxe as f32 * n as f32 / 8.0).ceil() as u32;
-            if m <= target {
-                below = Some(sc);
-            } else if above.is_none() {
-                above = Some(sc);
-            }
-        }
-        match (below, above) {
-            (Some(b), Some(a)) => {
-                let bm = (maxe as f32 * b.numerator() as f32 / b.denominator() as f32).ceil() as u32;
-                if bm as f32 >= target as f32 * 0.72 {
-                    Some(b)
-                } else {
-                    Some(a)
-                }
-            }
-            (Some(b), None) => Some(b),
-            (None, Some(a)) => Some(a),
-            (None, None) => None,
-        }
-    };
+    let scale = pick_jpeg_scale(maxe, target);
 
     let (raw, ow, oh) = if let Some(sc) = scale {
         let (sw, sh) = dec
@@ -357,11 +407,16 @@ fn decode_jpeg_preview(
         rgba = (th.into_raw(), nw, nh);
     }
     let (raw, pw, ph) = rgba;
-    content_from_rgba(raw, pw, ph, nbytes, path.clone(), Some(true))
+    content_from_rgba(raw, pw, ph, full, nbytes, path.clone(), Some(true), icc)
 }
 
 /// 通用解码路径（PNG / WebP / GIF / BMP / TIFF / ICO，以及 JPEG 兜底）。
-fn decode_generic(bytes: &[u8], path: &PathBuf, nbytes: u64) -> Result<Content, String> {
+fn decode_generic(
+    bytes: &[u8],
+    path: &PathBuf,
+    nbytes: u64,
+    icc: Option<&crate::icc::Icc>,
+) -> Result<Content, String> {
     use image::{DynamicImage, ImageDecoder};
 
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -377,6 +432,7 @@ fn decode_generic(bytes: &[u8], path: &PathBuf, nbytes: u64) -> Result<Content, 
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| tf("解码失败：{}", &[&e]))?;
     img.apply_orientation(o);
     let (w, h) = image::GenericImageView::dimensions(&img);
+    let full = (w, h);
     let maxe = w.max(h);
     let rgba = if maxe > MAX_EDGE {
         img.thumbnail(MAX_EDGE, MAX_EDGE).to_rgba8()
@@ -384,7 +440,7 @@ fn decode_generic(bytes: &[u8], path: &PathBuf, nbytes: u64) -> Result<Content, 
         img.to_rgba8()
     };
     let (pw, ph) = rgba.dimensions();
-    content_from_rgba(rgba.into_raw(), pw, ph, nbytes, path.clone(), None)
+    content_from_rgba(rgba.into_raw(), pw, ph, full, nbytes, path.clone(), None, icc)
 }
 
 fn rgba_apply_orientation(
@@ -408,10 +464,13 @@ fn content_from_rgba(
     raw: Vec<u8>,
     w: u32,
     h: u32,
+    full_dims: (u32, u32),
     bytes: u64,
     path: PathBuf,
     opaque_hint: Option<bool>,
+    icc: Option<&crate::icc::Icc>,
 ) -> Result<Content, String> {
+    let raw = apply_preview_icc(raw, w, icc);
     let opaque = opaque_hint
         .unwrap_or_else(|| raw.chunks_exact(4).all(|p| p[3] == 255));
     let premul = if opaque { None } else { Some(premultiply(&raw)) };
@@ -419,6 +478,7 @@ fn content_from_rgba(
     Ok(Content {
         bitmap,
         preview_dims: (w, h),
+        full_dims,
         bytes,
         opaque,
         premul,
@@ -426,7 +486,7 @@ fn content_from_rgba(
     })
 }
 
-/// 预览水印层：在已解码的原图预览上应用当前水印设置。
+/// 预览水印层：在已解码的原图预览（基础层或细节层）上应用当前水印设置。
 fn make_wm_content(base: &Content, settings: &Settings, stem: &str) -> Arc<Content> {
     let (w, h) = base.preview_dims;
     let raw = base.bitmap.rgba().to_vec();
@@ -434,6 +494,7 @@ fn make_wm_content(base: &Content, settings: &Settings, stem: &str) -> Arc<Conte
         return Arc::new(Content {
             bitmap: base.bitmap.clone(),
             preview_dims: base.preview_dims,
+            full_dims: base.full_dims,
             bytes: base.bytes,
             opaque: base.opaque,
             premul: base.premul.clone(),
@@ -453,11 +514,151 @@ fn make_wm_content(base: &Content, settings: &Settings, stem: &str) -> Arc<Conte
     Arc::new(Content {
         bitmap,
         preview_dims: (nw, nh),
+        full_dims: base.full_dims,
         bytes: base.bytes,
         opaque,
         premul,
         path: base.path.clone(),
     })
+}
+
+/// 细节层尺寸策略：未超过像素上限就保持原尺寸，否则缩到封顶长边。
+fn detail_target_dims(w: u32, h: u32) -> (u32, u32) {
+    let pixels = w as u64 * h as u64;
+    let maxe = w.max(h);
+    if pixels <= DETAIL_MAX_PIXELS {
+        return (w, h);
+    }
+    let scale = DETAIL_CAP_EDGE as f32 / maxe.max(1) as f32;
+    (
+        ((w as f32 * scale).round() as u32).max(1).min(w.max(1)),
+        ((h as f32 * scale).round() as u32).max(1).min(h.max(1)),
+    )
+}
+
+/// 把 RGBA 缩到指定尺寸（仅细节层封顶超大图时使用）；等比缩放后精确落位。
+fn downscale_rgba_to(raw: Vec<u8>, w: u32, h: u32, tw: u32, th: u32) -> Result<Vec<u8>, String> {
+    if (w, h) == (tw, th) {
+        return Ok(raw);
+    }
+    let img = image::RgbaImage::from_raw(w, h, raw).ok_or_else(|| String::from("detail rgba"))?;
+    let out = image::imageops::resize(&img, tw, th, image::imageops::FilterType::Lanczos3);
+    Ok(out.into_raw())
+}
+
+/// 1:1 细节层：解码完整分辨率（超大图封顶 DETAIL_CAP_EDGE），并应用预览 ICC。
+fn load_detail(path: &PathBuf) -> Result<Arc<Content>, String> {
+    let bytes = std::fs::read(path).map_err(|e| tf("读取失败：{}", &[&e]))?;
+    let nbytes = bytes.len() as u64;
+    let icc = crate::icc::Icc::from_bytes(&bytes);
+    if crate::avif::is_avif(&bytes) {
+        let (w, h, rgba) = crate::avif::decode_rgba(&bytes)?;
+        let (tw, th) = detail_target_dims(w, h);
+        let raw = downscale_rgba_to(rgba, w, h, tw, th)?;
+        return Ok(Arc::new(content_from_rgba(
+            raw,
+            tw,
+            th,
+            (w, h),
+            nbytes,
+            path.clone(),
+            None,
+            icc.as_ref(),
+        )?));
+    }
+    let (fmt, _dims, orientation) = probe_image(&bytes)?;
+    if fmt == image::ImageFormat::Jpeg {
+        // JPEG 走 zune-jpeg：未封顶全量解码；超过上限的大图直接用 DCT 降采样解到 4096 附近
+        if let Ok(c) = decode_jpeg_detail(&bytes, path, nbytes, orientation, icc.as_ref()) {
+            return Ok(Arc::new(c));
+        }
+    }
+    use image::{DynamicImage, ImageDecoder};
+    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|e| tf("无法识别格式：{}", &[&e]))?;
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|e| tf("解码失败：{}", &[&e]))?;
+    let o = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| tf("解码失败：{}", &[&e]))?;
+    img.apply_orientation(o);
+    let (w, h) = image::GenericImageView::dimensions(&img);
+    let (tw, th) = detail_target_dims(w, h);
+    let rgba = if (tw, th) != (w, h) {
+        img.resize_exact(tw, th, image::imageops::FilterType::Lanczos3)
+            .to_rgba8()
+    } else {
+        img.to_rgba8()
+    };
+    let raw = rgba.into_raw();
+    content_from_rgba(
+        raw,
+        tw,
+        th,
+        (w, h),
+        nbytes,
+        path.clone(),
+        None,
+        icc.as_ref(),
+    )
+    .map(Arc::new)
+}
+
+/// JPEG 细节层：小图全量解；超过细节像素上限用 DCT 降采样解到封顶附近（避免 48MP 全量解码 + 大幅缩小）。
+fn decode_jpeg_detail(
+    bytes: &[u8],
+    path: &PathBuf,
+    nbytes: u64,
+    orientation: image::metadata::Orientation,
+    icc: Option<&crate::icc::Icc>,
+) -> Result<Content, String> {
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    use zune_jpeg::JpegDecoder;
+
+    let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut dec = JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
+    dec.decode_headers()
+        .map_err(|e| format!("jpeg header: {e:?}"))?;
+    let info = dec.info().ok_or_else(|| String::from("jpeg info"))?;
+    let (w, h) = (info.width as u32, info.height as u32);
+    if w == 0 || h == 0 {
+        return Err(String::from("jpeg empty"));
+    }
+    let swaps = matches!(
+        orientation,
+        image::metadata::Orientation::Rotate90
+            | image::metadata::Orientation::Rotate270
+            | image::metadata::Orientation::Rotate90FlipH
+            | image::metadata::Orientation::Rotate270FlipH
+    );
+    let full = if swaps { (h, w) } else { (w, h) };
+    let maxe = w.max(h);
+    let scale = if (w as u64 * h as u64) > DETAIL_MAX_PIXELS {
+        pick_jpeg_scale(maxe, DETAIL_CAP_EDGE)
+    } else {
+        None
+    };
+    let (raw, ow, oh) = if let Some(sc) = scale {
+        let (sw, sh) = dec
+            .scaled_dimensions(sc)
+            .ok_or_else(|| String::from("jpeg scale dims"))?;
+        let mut out = vec![0u8; sw * sh * 4];
+        dec.decode_scaled_into(sc, &mut out)
+            .map_err(|e| format!("jpeg scaled: {e:?}"))?;
+        (out, sw as u32, sh as u32)
+    } else {
+        let mut out = vec![0u8; w as usize * h as usize * 4];
+        dec.decode_into(&mut out)
+            .map_err(|e| format!("jpeg decode: {e:?}"))?;
+        (out, w, h)
+    };
+    let (raw, pw, ph) = rgba_apply_orientation(raw, ow, oh, orientation)?;
+    content_from_rgba(raw, pw, ph, full, nbytes, path.clone(), Some(true), icc)
 }
 
 // ───────────────────────── 预览缓存 ─────────────────────────
@@ -614,6 +815,39 @@ fn layout(area: Rect, dims: (u32, u32), zoom: f32, pan: (f32, f32)) -> Layout {
     Layout { inner, img }
 }
 
+/// 适应窗口时：每个图像像素占多少逻辑像素
+fn fit_scale(area: Rect, full_dims: (u32, u32)) -> f32 {
+    let inner = area.inset(FIT_PAD, FIT_PAD);
+    let w = full_dims.0.max(1) as f32;
+    let h = full_dims.1.max(1) as f32;
+    (inner.w / w).min(inner.h / h).max(1e-6)
+}
+
+/// 屏幕需求像素超过基础层可提供的像素（按 DETAIL_TRIGGER 留一点余量）时才要细节层。
+fn wants_detail(base: &Content, target_w: f32, target_h: f32) -> bool {
+    !base.is_full()
+        && (target_w > base.preview_dims.0 as f32 * DETAIL_TRIGGER
+            || target_h > base.preview_dims.1 as f32 * DETAIL_TRIGGER)
+}
+
+/// 在基础层与已加载的细节层之间选当前该画的一层。
+fn pick_layer<'a>(
+    base: &'a Layer,
+    detail: Option<&'a Layer>,
+    target_w: f32,
+    target_h: f32,
+) -> &'a Layer {
+    if let Some(d) = detail {
+        if wants_detail(&base.content, target_w, target_h)
+            && d.content.preview_dims.0 > base.content.preview_dims.0
+            && d.content.preview_dims.1 >= base.content.preview_dims.1
+        {
+            return d;
+        }
+    }
+    base
+}
+
 // ───────────────────────── 预览面板 ─────────────────────────
 
 #[derive(Clone, Copy, PartialEq)]
@@ -638,6 +872,9 @@ pub struct PreviewPane {
     before_slot: Arc<Slot<PathBuf>>,
     after_slot: Arc<Slot<PathBuf>>,
     wm_slot: Arc<Slot<WmJob>>,
+    before_detail_slot: Arc<Slot<PathBuf>>,
+    after_detail_slot: Arc<Slot<PathBuf>>,
+    wm_detail_slot: Arc<Slot<WmJob>>,
     rx: Receiver<Msg>,
     waker: Arc<Mutex<Option<Waker>>>,
     waker_installed: bool,
@@ -653,6 +890,30 @@ pub struct PreviewPane {
     after: Option<Layer>,
     /// 水印预览层（只有水印开着且没有真实结果时显示）
     wm_layer: Option<Layer>,
+    /// 1:1 细节层（按需加载；水印预览的细节层也单独缓存）
+    before_detail: Option<Layer>,
+    after_detail: Option<Layer>,
+    wm_detail_layer: Option<Layer>,
+    before_detail_serial: u64,
+    after_detail_serial: u64,
+    wm_detail_serial: u64,
+    before_detail_loading: bool,
+    after_detail_loading: bool,
+    wm_detail_loading: bool,
+    before_detail_err: Option<String>,
+    after_detail_err: Option<String>,
+    before_detail_gen: u64,
+    wm_detail_target: Option<(u64, u64, PathBuf)>,
+    /// 当前画面是否需要细节层（由屏幕物理像素需求计算）
+    detail_needed: bool,
+    /// 当前帧布局下的整幅图物理像素宽（用于 detail_note 判断封顶）
+    detail_target_w: f32,
+    /// 顶栏提示：正在加载细节 / 解码失败 / 超大图封顶（None 表示无需提示）
+    detail_note: Option<String>,
+    /// 预览区 DPI 缩放（1 图像像素对 1 屏幕物理像素判定用）
+    pixel_scale: f32,
+    /// 暂停 / 停止回收内存后暂时不再自动加载细节层，直到用户再次缩放 / 切图
+    detail_suppressed: bool,
     before_err: Option<String>,
     after_err: Option<String>,
     before_path: Option<PathBuf>,
@@ -707,6 +968,9 @@ impl PreviewPane {
         let before_slot = Arc::new(Slot::<PathBuf>::new());
         let after_slot = Arc::new(Slot::<PathBuf>::new());
         let wm_slot = Arc::new(Slot::<WmJob>::new());
+        let before_detail_slot = Arc::new(Slot::<PathBuf>::new());
+        let after_detail_slot = Arc::new(Slot::<PathBuf>::new());
+        let wm_detail_slot = Arc::new(Slot::<WmJob>::new());
 
         spawn_slot_worker(
             "sprypic-preview-before",
@@ -732,8 +996,35 @@ impl PreviewPane {
             "sprypic-preview-wm",
             wm_slot.clone(),
             waker.clone(),
-            tx,
+            tx.clone(),
             |job: WmJob| MsgKind::Wm(make_wm_content(&job.base, &job.settings, &job.stem)),
+        );
+        spawn_slot_worker(
+            "sprypic-preview-before-detail",
+            before_detail_slot.clone(),
+            waker.clone(),
+            tx.clone(),
+            |path: PathBuf| {
+                let res = load_detail(&path);
+                MsgKind::BeforeDetail(Some(path), res)
+            },
+        );
+        spawn_slot_worker(
+            "sprypic-preview-after-detail",
+            after_detail_slot.clone(),
+            waker.clone(),
+            tx.clone(),
+            |path: PathBuf| {
+                let res = load_detail(&path);
+                MsgKind::AfterDetail(Some(path), res)
+            },
+        );
+        spawn_slot_worker(
+            "sprypic-preview-wm-detail",
+            wm_detail_slot.clone(),
+            waker.clone(),
+            tx,
+            |job: WmJob| MsgKind::WmDetail(make_wm_content(&job.base, &job.settings, &job.stem)),
         );
 
         Self {
@@ -741,6 +1032,9 @@ impl PreviewPane {
             before_slot,
             after_slot,
             wm_slot,
+            before_detail_slot,
+            after_detail_slot,
+            wm_detail_slot,
             rx,
             waker,
             waker_installed: false,
@@ -754,6 +1048,24 @@ impl PreviewPane {
             before: None,
             after: None,
             wm_layer: None,
+            before_detail: None,
+            after_detail: None,
+            wm_detail_layer: None,
+            before_detail_serial: 0,
+            after_detail_serial: 0,
+            wm_detail_serial: 0,
+            before_detail_loading: false,
+            after_detail_loading: false,
+            wm_detail_loading: false,
+            before_detail_err: None,
+            after_detail_err: None,
+            before_detail_gen: 0,
+            wm_detail_target: None,
+            detail_needed: false,
+            detail_target_w: 0.0,
+            detail_note: None,
+            pixel_scale: 1.0,
+            detail_suppressed: false,
             before_err: None,
             after_err: None,
             before_path: None,
@@ -808,12 +1120,48 @@ impl PreviewPane {
         self.before_loading || self.after_loading
     }
 
-    /// 暂停 / 停止时回收内存：清掉 LRU 解码缓存、取消排队中的水印重算
-    ///（当前显示的两个图层保留，恢复后还能继续看，只是切回旧图需要重新解码）。
+    /// 暂停 / 停止时回收内存：清掉 LRU 解码缓存、取消排队中的水印重算与细节层
+    ///（当前显示的基础图层保留，恢复后还能继续看，只是放大到 1:1 时重新加载细节）。
     pub fn trim_caches(&mut self) {
         self.cache.clear();
         if self.wm_loading {
             self.wm_slot.cancel();
+        }
+        self.clear_before_detail();
+        self.clear_after_detail();
+        self.clear_wm_detail();
+        self.detail_suppressed = true;
+    }
+
+    fn clear_before_detail(&mut self) {
+        self.before_detail_slot.cancel();
+        self.before_detail_serial = 0;
+        self.before_detail_loading = false;
+        self.before_detail_err = None;
+        if self.before_detail.take().is_some() {
+            self.before_detail_gen = self.before_detail_gen.wrapping_add(1);
+            self.content_gen = self.content_gen.wrapping_add(1);
+        }
+        self.clear_wm_detail();
+    }
+
+    fn clear_after_detail(&mut self) {
+        self.after_detail_slot.cancel();
+        self.after_detail_serial = 0;
+        self.after_detail_loading = false;
+        self.after_detail_err = None;
+        if self.after_detail.take().is_some() {
+            self.content_gen = self.content_gen.wrapping_add(1);
+        }
+    }
+
+    fn clear_wm_detail(&mut self) {
+        self.wm_detail_slot.cancel();
+        self.wm_detail_serial = 0;
+        self.wm_detail_loading = false;
+        self.wm_detail_target = None;
+        if self.wm_detail_layer.take().is_some() {
+            self.content_gen = self.content_gen.wrapping_add(1);
         }
     }
 
@@ -831,6 +1179,7 @@ impl PreviewPane {
             self.before_path = before.clone();
             self.zoom = 1.0;
             self.pan = (0.0, 0.0);
+            self.detail_suppressed = false;
             self.pressing = false;
             self.dragging = false;
             self.drag_mode = None;
@@ -838,6 +1187,7 @@ impl PreviewPane {
             self.before_loading = false;
             self.before_serial = 0;
             self.cancel_wm(true);
+            self.clear_before_detail();
             if let Some(path) = before {
                 self.next_serial += 1;
                 let serial = self.next_serial;
@@ -865,6 +1215,11 @@ impl PreviewPane {
             self.after_loading = false;
             self.after_serial = 0;
             self.after = None;
+            self.clear_after_detail();
+            if after.is_some() {
+                // 已有真实结果，水印预览（含细节层）不再需要，立刻释放
+                self.clear_wm_detail();
+            }
             if let Some(path) = after {
                 self.next_serial += 1;
                 let serial = self.next_serial;
@@ -917,6 +1272,7 @@ impl PreviewPane {
         self.wm_slot.cancel();
         self.wm_loading = false;
         self.wm_target = None;
+        self.clear_wm_detail();
         if clear_layer {
             if self.wm_layer.take().is_some() {
                 self.content_gen = self.content_gen.wrapping_add(1);
@@ -958,13 +1314,167 @@ impl PreviewPane {
         );
     }
 
-    /// 当前显示的缩放百分比（相对原图像素）；还没解码完成时为 None。
+    /// 当前显示的缩放百分比（相对原图真实像素；按屏幕物理像素算，100% = 1 图像像素对 1 物理像素）。
     pub fn zoom_percent(&self) -> Option<f32> {
         let area = self.area?;
         let before = self.before.as_ref()?;
-        let lay = layout(area, before.content.preview_dims, self.zoom, self.pan);
-        let w = before.content.preview_dims.0.max(1) as f32;
-        Some((lay.img.w / w * 100.0).round().max(1.0))
+        let full = before.content.full_dims;
+        let lay = layout(area, full, self.zoom, self.pan);
+        let w = full.0.max(1) as f32;
+        Some((lay.img.w * self.pixel_scale / w * 100.0).round().max(1.0))
+    }
+
+    /// 当前是否已是 1:1（100% 原始像素）。
+    pub fn is_actual_pixels(&self) -> bool {
+        matches!(self.zoom_percent(), Some(z) if (z - 100.0).abs() < 1.5)
+    }
+
+    /// 切到 1:1 原始像素（100%）。
+    pub fn show_actual_pixels(&mut self) {
+        let Some(area) = self.area else { return };
+        let Some(before) = self.before.as_ref() else {
+            return;
+        };
+        let fit_phys = fit_scale(area, before.content.full_dims) * self.pixel_scale.max(0.1);
+        if fit_phys > 0.0 {
+            let max = self.max_zoom(area);
+            self.zoom = (1.0 / fit_phys).clamp(1.0, max);
+            self.pan = (0.0, 0.0);
+            self.detail_suppressed = false;
+        }
+    }
+
+    /// 回到适应窗口。
+    pub fn fit_to_window(&mut self) {
+        self.zoom = 1.0;
+        self.pan = (0.0, 0.0);
+        self.detail_suppressed = false;
+    }
+
+    /// 最大缩放倍数（相对适应窗口）：允许放大到 800% 原始像素，至少 2×。
+    fn max_zoom(&self, area: Rect) -> f32 {
+        let Some(before) = self.before.as_ref() else {
+            return 8.0;
+        };
+        let fit_phys = fit_scale(area, before.content.full_dims) * self.pixel_scale.max(0.1);
+        (8.0 / fit_phys.max(1e-4)).max(2.0)
+    }
+
+    /// 顶栏细节状态提示（加载中 / 失败 / 超大图封顶）；不需要细节时为 None。
+    pub fn detail_note(&self) -> Option<String> {
+        self.detail_note.clone()
+    }
+
+    /// 每帧按当前画面需求调度细节层：只有放大到基础层不够用时才后台解码。
+    fn schedule_details(&mut self, area: Rect) {
+        self.detail_needed = false;
+        self.detail_target_w = 0.0;
+        self.detail_note = None;
+        let Some(before) = self.before.as_ref() else {
+            return;
+        };
+        if self.detail_suppressed {
+            return;
+        }
+        let full = before.content.full_dims;
+        let lay = layout(area, full, self.zoom, self.pan);
+        let target_w = lay.img.w * self.pixel_scale;
+        let target_h = lay.img.h * self.pixel_scale;
+        self.detail_target_w = target_w;
+
+        // 原图占位（切图后旧图还在画面）时不按旧图下单
+        let before_ready = self.before_path.as_deref() == Some(before.content.path.as_path());
+        if !before_ready {
+            return;
+        }
+        let need_before = wants_detail(&before.content, target_w, target_h);
+        let need_after = self
+            .after
+            .as_ref()
+            .filter(|a| self.after_path.as_deref() == Some(a.content.path.as_path()))
+            .is_some_and(|a| wants_detail(&a.content, target_w, target_h));
+        let wm_active = self.after.is_none() && self.wm_layer.is_some() && self.wm_cfg.is_some();
+        self.detail_needed = need_before || need_after;
+
+        if need_before
+            && self.before_detail.is_none()
+            && !self.before_detail_loading
+            && self.before_detail_err.is_none()
+        {
+            self.next_serial += 1;
+            self.before_detail_serial = self.next_serial;
+            self.before_detail_loading = true;
+            self.before_detail_slot
+                .submit(self.before_detail_serial, before.content.path.clone());
+        }
+        if need_after
+            && self.after_detail.is_none()
+            && !self.after_detail_loading
+            && self.after_detail_err.is_none()
+        {
+            if let Some(path) = self.after_path.clone() {
+                self.next_serial += 1;
+                self.after_detail_serial = self.next_serial;
+                self.after_detail_loading = true;
+                self.after_detail_slot.submit(self.after_detail_serial, path);
+            }
+        }
+        // 水印预览：原图细节到位后按全分辨率重算水印层，保证放大时水印边缘也是真实结果
+        if wm_active && need_before {
+            if let (Some(cfg), Some(base)) = (self.wm_cfg.as_ref(), self.before_detail.as_ref()) {
+                let key = (cfg.hash, self.before_detail_gen, base.content.path.clone());
+                if self.wm_detail_target.as_ref() != Some(&key) {
+                    if self.wm_detail_layer.take().is_some() {
+                        self.content_gen = self.content_gen.wrapping_add(1);
+                    }
+                    self.next_serial += 1;
+                    self.wm_detail_serial = self.next_serial;
+                    self.wm_detail_loading = true;
+                    self.wm_detail_target = Some(key);
+                    self.wm_detail_slot.submit(
+                        self.wm_detail_serial,
+                        WmJob {
+                            base: base.content.clone(),
+                            settings: cfg.settings.clone(),
+                            stem: cfg.stem.clone(),
+                        },
+                    );
+                }
+            }
+        }
+
+        // 状态提示：加载中 > 失败 > 超大图封顶
+        let b_loading = need_before && self.before_detail.is_none() && self.before_detail_loading;
+        let b_failed = need_before && self.before_detail.is_none() && self.before_detail_err.is_some();
+        let a_loading = need_after && self.after_detail.is_none() && self.after_detail_loading;
+        let a_failed = need_after && self.after_detail.is_none() && self.after_detail_err.is_some();
+        let w_loading = wm_active
+            && need_before
+            && self.before_detail.is_some()
+            && self.wm_detail_layer.is_none()
+            && self.wm_detail_loading;
+        if b_loading || a_loading || w_loading {
+            self.detail_note = Some(t("正在加载 1:1 细节…").to_string());
+        } else if b_failed || a_failed {
+            self.detail_note = Some(t("细节加载失败，当前为快速预览").to_string());
+        } else {
+            // 超大图封顶提示：当前正在使用的细节层仍小于屏幕需求
+            let active = if self.after.is_some() {
+                self.after_detail.as_ref()
+            } else if wm_active {
+                self.wm_detail_layer.as_ref().or(self.before_detail.as_ref())
+            } else {
+                self.before_detail.as_ref()
+            };
+            if let Some(d) = active {
+                if !d.content.is_full() && target_w > d.content.preview_dims.0 as f32 {
+                    self.detail_note = Some(tf(
+                        "超大图细节上限 {} px",
+                        &[&d.content.preview_dims.0],
+                    ));
+                }
+            }
+        }
     }
 
     fn install_waker(&mut self, ui: &Ui<'_>) {
@@ -1036,12 +1546,78 @@ impl PreviewPane {
                         self.content_gen = self.content_gen.wrapping_add(1);
                     }
                 }
+                MsgKind::BeforeDetail(path, res) => {
+                    if msg.serial == 0
+                        || msg.serial != self.before_detail_serial
+                        || !self.before_detail_loading
+                    {
+                        continue;
+                    }
+                    self.before_detail_loading = false;
+                    self.content_gen = self.content_gen.wrapping_add(1);
+                    match res {
+                        Ok(c) => {
+                            // 结果对不上当前原图（切图 / 清空后迟到）直接丢弃
+                            let ok = path.as_deref() == self.before_path.as_deref()
+                                && self.before_path.as_deref() == Some(c.path.as_path());
+                            if ok {
+                                self.before_detail_err = None;
+                                self.before_detail = Some(Layer::new(c));
+                                self.before_detail_gen = self.before_detail_gen.wrapping_add(1);
+                            }
+                        }
+                        Err(e) => {
+                            if self.before_path.is_some() {
+                                self.before_detail_err = Some(e);
+                            }
+                        }
+                    }
+                }
+                MsgKind::AfterDetail(path, res) => {
+                    if msg.serial == 0
+                        || msg.serial != self.after_detail_serial
+                        || !self.after_detail_loading
+                    {
+                        continue;
+                    }
+                    self.after_detail_loading = false;
+                    self.content_gen = self.content_gen.wrapping_add(1);
+                    match res {
+                        Ok(c) => {
+                            let ok = path.as_deref() == self.after_path.as_deref()
+                                && self.after_path.as_deref() == Some(c.path.as_path());
+                            if ok {
+                                self.after_detail_err = None;
+                                self.after_detail = Some(Layer::new(c));
+                            }
+                        }
+                        Err(e) => {
+                            if self.after_path.is_some() {
+                                self.after_detail_err = Some(e);
+                            }
+                        }
+                    }
+                }
+                MsgKind::WmDetail(c) => {
+                    if msg.serial == 0
+                        || msg.serial != self.wm_detail_serial
+                        || !self.wm_detail_loading
+                    {
+                        continue;
+                    }
+                    self.wm_detail_loading = false;
+                    self.content_gen = self.content_gen.wrapping_add(1);
+                    if self.wm_cfg.is_some() && self.after.is_none() {
+                        self.wm_detail_layer = Some(Layer::new(c));
+                    }
+                }
             }
         }
     }
 
     pub fn ui(&mut self, ui: &mut Ui<'_>) {
         self.theme = ui.theme();
+        self.pixel_scale = ui.scale_factor().max(0.1);
         self.install_waker(ui);
         self.poll();
         self.anim_time = ui.elapsed().as_secs_f32();
@@ -1053,7 +1629,13 @@ impl PreviewPane {
             } else if self.mask || self.blocked {
                 ui.set_cursor(CursorIcon::Default);
             }
-            self.prepare_scaled(area, ui.scale_factor());
+            if self.mask || self.blocked {
+                self.detail_needed = false;
+                self.detail_note = None;
+            } else {
+                self.schedule_details(area);
+            }
+            self.prepare_scaled(area, self.pixel_scale);
             if self.need_refine() {
                 // 缩放停手后的下一帧补做一次精确重采样（此时目标尺寸不再变化）
                 ui.request_repaint();
@@ -1083,6 +1665,9 @@ impl PreviewPane {
         self.before.as_ref().is_some_and(|l| l.need_refine)
             || self.after.as_ref().is_some_and(|l| l.need_refine)
             || self.wm_layer.as_ref().is_some_and(|l| l.need_refine)
+            || self.before_detail.as_ref().is_some_and(|l| l.need_refine)
+            || self.after_detail.as_ref().is_some_and(|l| l.need_refine)
+            || self.wm_detail_layer.as_ref().is_some_and(|l| l.need_refine)
     }
 
     fn handle_input(&mut self, ui: &mut Ui<'_>, area: Rect) {
@@ -1093,17 +1678,24 @@ impl PreviewPane {
         };
         let now = ui.elapsed();
 
-        let Some(before) = &self.before else { return };
-        let dims = before.content.preview_dims;
+        let dims = match &self.before {
+            Some(b) => b.content.full_dims,
+            None => return,
+        };
+        let zp_before = (self.zoom, self.pan);
+        let max_z = self.max_zoom(area);
         let lay = layout(area, dims, self.zoom, self.pan);
         let inner = lay.inner;
 
         let hovered = pointer.is_some_and(|(x, y)| area.contains(x, y));
+        // 可见画面矩形：放大 / 平移后图片会超出预览区，手柄和分割线都按可见区域算，
+        // 这样始终贴在预览区里、不会随缩放跑到视口外
+        let vis = lay.img.intersect(area);
         // 还没有对比层（没压缩结果，也没开实时水印预览）时不画分割线/手柄，也不响应拖动手柄
         let has_after = !self.single && (self.after.is_some() || self.wm_layer.is_some());
-        // 中间手柄的圆心（随缩放 / 平移走）；只加水印模式没有手柄
+        // 中间手柄的圆心：水平按可见区域的分割位置，垂直固定在预览区正中
         let handle = if has_after {
-            Some((lay.img.x + lay.img.w * self.split, lay.img.y + lay.img.h * 0.5))
+            Some((vis.x + vis.w * self.split, area.y + area.h * 0.5))
         } else {
             None
         };
@@ -1125,7 +1717,7 @@ impl PreviewPane {
         // 滚轮缩放：以光标为锚点（CPUI 的 Input::scroll 向下为正，故取负号）
         if hovered && scroll.abs() > 0.01 {
             let old = self.zoom;
-            let next = (old * (1.0 - scroll * WHEEL_K)).clamp(ZOOM_MIN, ZOOM_MAX);
+            let next = (old * (1.0 - scroll * WHEEL_K)).clamp(ZOOM_MIN, max_z);
             if (next - old).abs() > f32::EPSILON {
                 if let Some((px, py)) = pointer {
                     let rel = (
@@ -1185,7 +1777,7 @@ impl PreviewPane {
                 if self.dragging {
                     match self.drag_mode {
                         Some(DragMode::Split) => {
-                            let x = ((px - lay.img.x) / lay.img.w.max(1e-3)).clamp(0.0, 1.0);
+                            let x = ((px - vis.x) / vis.w.max(1e-3)).clamp(0.0, 1.0);
                             self.split = x;
                         }
                         Some(DragMode::Pan) if self.zoom > 1.001 => {
@@ -1232,20 +1824,51 @@ impl PreviewPane {
                 ui.set_cursor(CursorIcon::Default);
             }
         }
+        if self.zoom != zp_before.0 || self.pan != zp_before.1 {
+            self.detail_suppressed = false;
+        }
     }
 
     fn prepare_scaled(&mut self, area: Rect, scale: f32) {
         let Some(before) = &self.before else { return };
-        let lay = layout(area, before.content.preview_dims, self.zoom, self.pan);
+        let lay = layout(area, before.content.full_dims, self.zoom, self.pan);
         let img = lay.img;
-        if let Some(before) = self.before.as_mut() {
-            before.prepare(img, scale);
+        let tw = img.w * scale;
+        let th = img.h * scale;
+        let before_detail_on = self.before_detail.is_some()
+            && wants_detail(&before.content, tw, th);
+        if before_detail_on {
+            if let Some(d) = self.before_detail.as_mut() {
+                d.prepare(img, scale);
+            }
+        } else if let Some(b) = self.before.as_mut() {
+            b.prepare(img, scale);
         }
-        if let Some(after) = self.after.as_mut() {
-            after.prepare(img, scale);
+        let after_detail_on = self.after_detail.is_some()
+            && self
+                .after
+                .as_ref()
+                .is_some_and(|a| wants_detail(&a.content, tw, th));
+        if after_detail_on {
+            if let Some(d) = self.after_detail.as_mut() {
+                d.prepare(img, scale);
+            }
+        } else if let Some(a) = self.after.as_mut() {
+            a.prepare(img, scale);
         }
-        if let Some(wm) = self.wm_layer.as_mut() {
-            wm.prepare(img, scale);
+        if self.after.is_none() {
+            let wm_detail_on = self.wm_detail_layer.is_some()
+                && self
+                    .wm_layer
+                    .as_ref()
+                    .is_some_and(|w| wants_detail(&w.content, tw, th));
+            if wm_detail_on {
+                if let Some(d) = self.wm_detail_layer.as_mut() {
+                    d.prepare(img, scale);
+                }
+            } else if let Some(w) = self.wm_layer.as_mut() {
+                w.prepare(img, scale);
+            }
         }
     }
 
@@ -1312,13 +1935,32 @@ impl PreviewPane {
             return;
         };
 
-        let lay = layout(area, before.content.preview_dims, self.zoom, self.pan);
+        let full = before.content.full_dims;
+        let lay = layout(area, full, self.zoom, self.pan);
         let img = lay.img;
         let clip = area;
+        // 角标 / 分割线 / 手柄都锚定在「可见画面」上：适应窗口时就是图片矩形，
+        // 放大后图片超出预览区时就是预览区本身，不受缩放 / 平移影响
+        let vis = img.intersect(clip);
+        let handle_y = clip.y + clip.h * 0.5;
         let split = self.split.clamp(0.0, 1.0);
-        let real_after = self.after.as_ref();
-        let shown_after = real_after.or(self.wm_layer.as_ref());
+        let px_w = img.w * self.pixel_scale;
+        let px_h = img.h * self.pixel_scale;
+        let before_draw = pick_layer(before, self.before_detail.as_ref(), px_w, px_h);
+        let real_after = self
+            .after
+            .as_ref()
+            .map(|a| pick_layer(a, self.after_detail.as_ref(), px_w, px_h));
+        let wm_shown = self
+            .wm_layer
+            .as_ref()
+            .map(|w| pick_layer(w, self.wm_detail_layer.as_ref(), px_w, px_h));
+        let shown_after = real_after.or(wm_shown);
         let has_after = shown_after.is_some();
+        let pct_s = format!(
+            "{:.0}",
+            (self.zoom * fit_scale(area, full) * self.pixel_scale * 100.0).max(1.0)
+        );
 
         frame.within(area, |f| {
             let light = theme.background.r > 0.5;
@@ -1331,14 +1973,14 @@ impl PreviewPane {
 
             if self.single {
                 // 只加水印：单张铺满，不画分割线
-                let layer = shown_after.unwrap_or(before);
+                let layer = shown_after.unwrap_or(before_draw);
                 let whole = img.intersect(clip);
                 if whole.w > 0.0 && whole.h > 0.0 {
                     draw_layer(f, layer, img, whole);
                 }
                 corner_tag(
                     f,
-                    img,
+                    vis,
                     false,
                     t("原始"),
                     &human_size(before.content.bytes),
@@ -1349,7 +1991,7 @@ impl PreviewPane {
                 match real_after {
                     Some(a) => corner_tag(
                         f,
-                        img,
+                        vis,
                         true,
                         t("压缩后"),
                         &human_size(a.content.bytes),
@@ -1358,12 +2000,15 @@ impl PreviewPane {
                         true,
                     ),
                     None if self.wm_preview && self.wm_layer.is_some() => {
-                        corner_tag(f, img, true, t("水印预览"), "", clip, theme, false)
+                        corner_tag(f, vis, true, t("水印预览"), "", clip, theme, false)
                     }
                     None => {}
                 }
                 let tip = if self.zoom > 1.001 {
-                    tf("滚轮缩放 · 拖动平移 · {}×  ·  双击复位", &[&format!("{:.1}", self.zoom)])
+                    tf(
+                        "滚轮缩放 · 拖动平移 · {}%  ·  双击适应",
+                        &[&pct_s],
+                    )
                 } else {
                     String::from(t("滚轮缩放查看细节"))
                 };
@@ -1373,29 +2018,28 @@ impl PreviewPane {
 
             if let Some(shown) = shown_after {
                 // 有对比层（压缩结果或实时水印预览）才分割左右、画手柄与分割线
-                let div_x = img.x + img.w * split;
-                let left = Rect::new(img.x, img.y, (div_x - img.x).max(0.0), img.h).intersect(clip);
-                let right = Rect::new(div_x, img.y, (img.x + img.w - div_x).max(0.0), img.h)
-                    .intersect(clip);
+                let div_x = vis.x + vis.w * split;
+                let left = Rect::new(vis.x, vis.y, (div_x - vis.x).max(0.0), vis.h).intersect(clip);
+                let right =
+                    Rect::new(div_x, vis.y, (vis.x + vis.w - div_x).max(0.0), vis.h).intersect(clip);
                 if left.w > 0.0 && left.h > 0.0 {
-                    draw_layer(f, before, img, left);
+                    draw_layer(f, before_draw, img, left);
                 }
                 if right.w > 0.0 && right.h > 0.0 {
                     draw_layer(f, shown, img, right);
                 }
-                draw_divider(f, div_x, img, clip);
+                draw_divider(f, div_x, vis.y, vis.h, handle_y, clip);
             } else {
                 // 未压缩前：整张只显示原图，不需要分割线、手柄和「未处理」徽章
-                let whole = img.intersect(clip);
-                if whole.w > 0.0 && whole.h > 0.0 {
-                    draw_layer(f, before, img, whole);
+                if vis.w > 0.0 && vis.h > 0.0 {
+                    draw_layer(f, before_draw, img, vis);
                 }
             }
 
             // 角标：左侧「原始 <体积>」始终显示；右侧只在有对比层时出现
             corner_tag(
                 f,
-                img,
+                vis,
                 false,
                 t("原始"),
                 &human_size(before.content.bytes),
@@ -1406,7 +2050,7 @@ impl PreviewPane {
             match real_after {
                 Some(a) => corner_tag(
                     f,
-                    img,
+                    vis,
                     true,
                     t("压缩后"),
                     &human_size(a.content.bytes),
@@ -1415,7 +2059,7 @@ impl PreviewPane {
                     true,
                 ),
                 None if shown_after.is_some() => {
-                    corner_tag(f, img, true, t("水印预览"), "", clip, theme, false)
+                    corner_tag(f, vis, true, t("水印预览"), "", clip, theme, false)
                 }
                 None => {}
             }
@@ -1423,8 +2067,8 @@ impl PreviewPane {
             // 底部操作提示（居中胶囊）
             let tip = if self.zoom > 1.001 {
                 tf(
-                    "滚轮缩放 · 拖动平移 · 拖动圆形手柄对比 · {}×  ·  双击复位",
-                    &[&format!("{:.1}", self.zoom)],
+                    "滚轮缩放 · 拖动平移 · 拖动圆形手柄对比 · {}%  ·  双击适应",
+                    &[&pct_s],
                 )
             } else if has_after {
                 String::from(t("滚轮缩放 · 拖动圆形手柄对比"))
@@ -1492,17 +2136,14 @@ fn ring(f: &mut Frame<'_>, cx: f32, cy: f32, r: f32, width: f32, color: Color, c
     f.stroke_rounded(rect, r, StrokeStyle::new(width), color, clip);
 }
 
-fn draw_divider(f: &mut Frame<'_>, x: f32, img: Rect, clip: Rect) {
-    let top = img.y;
-    let h = img.h;
+fn draw_divider(f: &mut Frame<'_>, x: f32, top: f32, h: f32, cy: f32, clip: Rect) {
     let black = Color::hex(0x000000);
     // 分割线：3px 浅影 + 1.6px 白线
     f.rect(Rect::new(x - 1.5, top, 3.0, h), black.alpha(24.0 / 255.0));
     f.rect(Rect::new(x - 0.8, top, 1.6, h), Color::hex(0xffffff));
 
-    // 手柄：外发光 + 白盘 + 两圈描边 + 两个尖括号
+    // 手柄：外发光 + 白盘 + 两圈描边 + 两个尖括号（垂直固定在预览区中间）
     let cx = x;
-    let cy = img.y + img.h * 0.5;
     for (r, a) in [(24.0f32, 10.0f32), (22.0, 16.0), (20.5, 26.0), (19.5, 40.0)] {
         circle(f, cx, cy, r, black.alpha(a / 255.0));
     }
@@ -1719,14 +2360,109 @@ mod tests {
 
         let c = load_preview(&path).expect("preview decode");
         let _ = std::fs::remove_file(&path);
-        // 预览长边不超过 MAX_EDGE，且不是原尺寸（走降采样而非全量）
+        // 预览长边不超过 MAX_EDGE，且不是原尺寸（走降采样而非全量）；原始尺寸单独记录
         let (pw, ph) = c.preview_dims;
         assert!(pw.max(ph) <= MAX_EDGE, "preview too large: {pw}x{ph}");
         assert!(pw.max(ph) >= 1000, "preview too small: {pw}x{ph}");
         assert!(pw > ph, "aspect kept: {pw}x{ph}");
+        assert_eq!(c.full_dims, (w, h));
+        assert!(!c.is_full(), "大图基础层不是全分辨率");
         assert!(c.opaque);
         assert_eq!(c.bytes, buf.len() as u64);
         assert_eq!(c.path, path);
+    }
+
+    #[test]
+    fn detail_layer_is_full_resolution_and_capped_for_huge() {
+        // 2000×1200 超过 MAX_EDGE，但未超过全量细节上限 → 细节层应为 2000×1200 全分辨率
+        let (w, h) = (2000u32, 1200u32);
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
+        });
+        let mut buf = Vec::new();
+        jpeg_encoder::Encoder::new(&mut buf, 80)
+            .encode(img.as_raw(), w as u16, h as u16, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        let path = temp_path("detail");
+        std::fs::write(&path, &buf).unwrap();
+        let base = load_preview(&path).expect("base");
+        let detail = load_detail(&path).expect("detail");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(base.full_dims, (w, h));
+        assert!(!base.is_full());
+        assert_eq!(detail.full_dims, (w, h));
+        assert_eq!(detail.preview_dims, (w, h));
+        assert!(detail.is_full());
+        assert_eq!(detail.bytes, buf.len() as u64);
+
+        // 超大图（> 36 MP）细节层封顶 4096，并保持纵横比
+        assert_eq!(detail_target_dims(3840, 2160), (3840, 2160));
+        assert_eq!(detail_target_dims(7680, 4320), (7680, 4320));
+        let (cw, ch) = detail_target_dims(12000, 8000);
+        assert_eq!(cw.max(ch), DETAIL_CAP_EDGE);
+        assert!((cw as f32 / ch as f32 - 1.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn detail_trigger_and_pick_layer() {
+        let mut base_px = vec![0u8; 100 * 100 * 4];
+        for p in base_px.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+        let base = Content {
+            bitmap: Bitmap::from_rgba(100, 100, base_px).unwrap(),
+            preview_dims: (100, 100),
+            full_dims: (400, 400),
+            bytes: 10,
+            opaque: true,
+            premul: None,
+            path: PathBuf::from("a.png"),
+        };
+        // 100 * 0.92 = 92：低于阈值不要细节层，超过才要
+        assert!(!wants_detail(&base, 90.0, 90.0));
+        assert!(wants_detail(&base, 96.0, 80.0));
+        assert!(wants_detail(&base, 80.0, 96.0));
+        let base_layer = Layer::new(Arc::new(base));
+        let det_px = vec![255u8; 400 * 400 * 4];
+        let detail = Content {
+            bitmap: Bitmap::from_rgba(400, 400, det_px).unwrap(),
+            preview_dims: (400, 400),
+            full_dims: (400, 400),
+            bytes: 10,
+            opaque: true,
+            premul: None,
+            path: PathBuf::from("a.png"),
+        };
+        let det_layer = Layer::new(Arc::new(detail));
+        // 放大后才切到细节层；未放大时仍用基础层
+        let picked = pick_layer(&base_layer, Some(&det_layer), 96.0, 96.0);
+        assert_eq!(picked.content.preview_dims, (400, 400));
+        let picked = pick_layer(&base_layer, Some(&det_layer), 60.0, 60.0);
+        assert_eq!(picked.content.preview_dims, (100, 100));
+    }
+
+    #[test]
+    fn layout_uses_original_dims_for_true_scale() {
+        let area = Rect::new(0.0, 0.0, 1000.0, 700.0);
+        let full = (3840u32, 2160u32);
+        let fit = fit_scale(area, full);
+        // 适应窗口时整幅图占满内框的一边
+        let lay = layout(area, full, 1.0, (0.0, 0.0));
+        let inner = area.inset(FIT_PAD, FIT_PAD);
+        assert!((lay.img.w - inner.w).abs() < 0.01 || (lay.img.h - inner.h).abs() < 0.01);
+        // 1:1（每个图像像素 1 逻辑像素，pixel_scale=1）时图宽应正好 3840
+        let lay100 = layout(area, full, 1.0 / fit, (0.0, 0.0));
+        assert!((lay100.img.w - 3840.0).abs() < 0.05, "1:1 width {}", lay100.img.w);
+    }
+
+    #[test]
+    fn preview_icc_bad_profile_keeps_pixels() {
+        // ICC 本体解析/变换的单测在 icc.rs；这里确认没有 profile 时原样输出
+        let px = vec![200u8, 120, 60, 77];
+        let out = apply_preview_icc(px.clone(), 1, None);
+        assert_eq!(out, px);
+        assert!(crate::icc::Icc::from_bytes(b"not an icc profile").is_none());
+        assert!(crate::icc::Icc::from_bytes(&[0u8; 160]).is_none());
     }
 
     #[test]
@@ -1736,6 +2472,7 @@ mod tests {
         let content = Arc::new(Content {
             bitmap: Bitmap::from_rgba(1, 1, vec![255, 0, 0, 255]).unwrap(),
             preview_dims: (1, 1),
+            full_dims: (1, 1),
             bytes: 3,
             opaque: true,
             premul: None,
@@ -1761,6 +2498,7 @@ mod tests {
         let base = Content {
             bitmap: Bitmap::from_rgba(w, h, base_rgba.clone()).unwrap(),
             preview_dims: (w, h),
+            full_dims: (w, h),
             bytes: 123,
             opaque: true,
             premul: None,

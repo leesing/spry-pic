@@ -1,6 +1,6 @@
 [package]
 name = "sprypic"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "SpryPic（轻捷）— 本地批量图片压缩与加水印工具（CPUI 纯 CPU 渲染）"
 license = "MIT"
@@ -43,6 +43,8 @@ palette = { version = "0.7", default-features = false, features = [
     "bytemuck",
 ] }
 libdeflater = { version = "=1.25.2", default-features = false }
+# 预览显示按嵌入 ICC 转到 sRGB（纯 Rust，与 image 间接依赖同版本，无新增 C 依赖）
+moxcms = "0.8"
 
 # 只给水印文字光栅化（GDI）与界面语言探测用；CPUI 自身不依赖它
 [target.'cfg(target_os = "windows")'.dependencies]

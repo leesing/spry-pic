@@ -369,3 +369,18 @@ AVIF 体积最小（比 JPEG 小一半左右），编码较慢，现代浏览器
 目标体积模式、加水印或缩放时按常规压缩处理	Uses normal compression in target-size mode, with a watermark, or when resizing
 JPEG 无损重压	Lossless JPEG recompression
 已按新参数继续处理…	Resumed with the new settings…
+正在加载 1:1 细节…	Loading 1:1 detail…
+细节加载失败，当前为快速预览	Detail failed to load — showing fast preview
+超大图细节上限 {} px	Detail capped at {} px for very large images
+点击或按 0 适应窗口	Click or press 0 to fit window
+点击或按 1 切换到 1:1 原始像素	Click or press 1 to view at 1:1 pixels
+滚轮缩放 · 拖动平移 · {}%  ·  双击适应	Scroll to zoom · drag to pan · {}%  ·  double-click to fit
+滚轮缩放 · 拖动平移 · 拖动圆形手柄对比 · {}%  ·  双击适应	Scroll to zoom · drag to pan · drag the round handle to compare · {}%  ·  double-click to fit
+按选中图片的宽高比联动宽 / 高；其它比例的图片等比放入这个框	Link width / height using the selected image's aspect ratio; other ratios are fitted inside this box
+按选中图 {}×{} 的比例联动宽高；其它比例的图片等比放入这个框	Width/height follow the selected image's {}×{} ratio; other ratios are fitted inside this box
+PNG 压缩强度	PNG effort
+快速	Fast
+标准	Standard
+极致	Max
+只影响 PNG 用 oxipng 重压时的耗时与体积：快速更快，极致更小但更慢（像素不变）	Only changes how hard oxipng works on PNG: Fast is quicker, Max is smaller but slower (pixels never change)
+已暂停：AVIF 编码较慢且不可中途打断，当前这张会先编完再停下；其余任务已停下等待	Paused: AVIF encoding is slow and cannot be interrupted mid-way; the current image will finish first, other tasks are waiting

@@ -15,7 +15,7 @@
 ; - 卸载时顺手删掉程序目录里的配置/会话/输出（这些是我们自己的文件，放在安装目录里）。
 
 #ifndef AppVersion
-  #define AppVersion "2.0.0"
+  #define AppVersion "2.1.0"
 #endif
 #define AppName "SpryPic"
 #define AppExe "SpryPic.exe"
